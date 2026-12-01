@@ -5,13 +5,21 @@
 > dépôt (le sso-lab), puis donner **l'ensemble des modifications** à appliquer à une application
 > web du Cerema (Django + Angular) pour qu'elle se déploie ici par `setup2.sh` / `lab-admin`.
 >
-> Rédigé à partir d'une application Cerema réelle (`pyabcd`, cadriciel `0.7.991`) et du gabarit
-> `_templates/django-angular/` de ce dépôt. Les noms de fichiers cités côté Cerema sont ceux de ce
+> Rédigé à partir d'une application Cerema réelle (`pyabcd`, cadriciel `0.7.991`), de **sa
+> documentation de déploiement** (`.doc/documentation_technique/` du dépôt `gpi` : 01 « Cadriciel
+> du CEREMA », 02 « serveur Debian », 03 « cloud », 09 « référence de configuration », 10
+> « release ») et du gabarit `_templates/django-angular/` de ce dépôt. Les noms de fichiers cités côté Cerema sont ceux de ce
 > cadriciel ; une autre application Cerema peut en différer à la marge — **vérifier chaque étape
 > sur l'application convertie**, ne pas recopier à l'aveugle.
 >
 > Ce document ne remplace ni `README.md` (procédures du lab) ni `CLAUDE.md` (règles détaillées) :
 > il s'y réfère. En cas de contradiction, ce sont eux qui font foi.
+>
+> **Avant de convertir une app, lire sa propre documentation de déploiement hors plateforme**
+> (pour `pyabcd` : le document 02, « serveur Debian »). Elle liste ce que la plateforme Cerema
+> fait à la place de l'app — Dockerfile frontend, entrypoint de configuration, service des
+> statiques, réglages du reverse proxy, SQL hors migrations — c'est-à-dire exactement ce que la
+> conversion doit fournir. Le lab joue ici le rôle de ce « serveur nu ».
 
 ---
 
@@ -50,11 +58,13 @@ Tous les blocs ci-dessous utilisent ces marqueurs. Les remplacer avant usage.
 | **Identité** | Keycloak « Orion » du Cerema (image `cerema/orion-cadriciel` en local), realm et client fournis par la plateforme (`CI_ORION_URL`, `CI_ORION_REALM`, `CI_KEYCLOAK_CLIENT_ID`) | Keycloak 26 + OpenLDAP du lab, realm **`ssolab`**, servi sous `https://<DOMAIN>/auth/` ; client **public** `<APP>` créé par `create-app-client.sh` |
 | **Autorisation** | Rôles applicatifs **en base de l'app** (`roles`, `profil`, `users.orion_id`), premiers administrateurs seedés par la migration `0001_initial` ; aucun contrôle du client émetteur du jeton | **Deux verrous obligatoires** (README §2.2) : flow Keycloak `require-<APP>` (groupe LDAP) **et** contrôle backend `azp == KEYCLOAK_CLIENT_ID` + claim `groups` ∩ `KEYCLOAK_REQUIRED_GROUPS`. Les rôles internes de l'app restent possibles **en plus** |
 | **Base de données** | Un PostgreSQL/PostGIS **par app** (pod `db`, ou conteneur `docker/docker-compose.yml` en local), identifiants injectés par la plateforme | Deux instances **partagées** (`postgres`, `postgis`) dans `infra/` ; une base **par développeur** (`dev_<UID>` / `gis_<UID>`), **un schéma par app** ; rôle non superutilisateur, `NOCREATEDB` |
-| **Fichiers** | `MEDIA_ROOT` local au pod (ou S3 de la plateforme selon les apps) | Tout fichier **utilisateur durable** passe par l'API **`storage`** ; volumes privés réservés au transitoire (README §3) |
+| **Fichiers** | `MEDIA_ROOT` local au pod, ou MinIO (S3) provisionné par environnement ; `pyabcd` n'écrit que des temporaires dans `/tmp` | Tout fichier **utilisateur durable** passe par l'API **`storage`** ; volumes privés réservés au transitoire (README §3) |
 | **Configuration** | Variables injectées par la plateforme : `CADRICIEL_PG_DB`, `CADRICIEL_PG_DB_SCHEMA`, `CADRICIEL_CLIENT_ORION_URL`, `CADRICIEL_API_URL`, `CADRICIEL_APP_URL`, `JWT_ISSUER_URI`, `KEYCLOAK_CLIENT_ID`… ; en local `.cadriciel/.store/.env` et `.env.system` | Un `.env` par app, **jamais commité**, écrit par `new-app.sh`, `create-app-client.sh`, `reset_url.sh`, `app-env.sh` (clés libres) ; noms imposés (`DB_*`, `POSTGIS_PASSWORD`, `KEYCLOAK_*`, `SCRIPT_NAME`, `DOMAIN`…) |
 | **Frontend : config** | `scripts/processor.ts` génère `src/environments/environment.ts` et `assets/config.json` depuis les variables `CADRICIEL_CLIENT_*` ; en déploiement, l'entrypoint nginx de la plateforme écrit `assets/config/environment.json` | `nginx-entrypoint.sh` de l'app écrit au démarrage du conteneur un fichier lu par le navigateur (`assets/env.js` dans le gabarit) à partir de variables **non secrètes** |
 | **Frontend : OIDC** | `angular-oauth2-oidc` (`AuthService`), `@cadriciel/core` (`ApplicationConfigService`, `UserService`, layout « cerema ») | `keycloak-js` dans le gabarit — mais **rien n'impose de changer de bibliothèque** : `angular-oauth2-oidc` fonctionne contre le Keycloak du lab |
-| **Build & outillage** | CLI `.cadriciel/cli.js` (Node/**Bun**), `start-backend.sh` / `start-frontend.sh` (Bun en dur : `/home/workspace/.bun/bin/bun`), `npm run build` = `bunx ng build` ; le **frontend n'a pas de Dockerfile** dans le dépôt (construit par la plateforme) | `docker compose build` ; Dockerfiles **dans** le dépôt de l'app (`backend/Dockerfile`, `frontend/Dockerfile` multi-étapes Node → nginx) |
+| **Build & outillage** | Studio `studio.cerema.dev` (build **Kaniko** dans le cluster, registre OVH, déploiement par le studio ou le MCP Cadriciel `build_and_deploy`) ; CLI `.cadriciel/cli.js` (Node/**Bun**) et `start-*.sh` pour le devbox Cloudrun ; le **frontend n'a pas de Dockerfile** dans le dépôt (image générée par la plateforme) | `docker compose build` ; Dockerfiles **dans** le dépôt de l'app (`backend/Dockerfile`, `frontend/Dockerfile` multi-étapes Node → nginx) |
+| **Statiques de l'API** | Servis par la plateforme ; Django ne les sert que si `DEBUG=True` | Rien ne les sert à la place de l'app : `whitenoise` dans l'image (§4.4) |
+| **Traitements longs** | Ingress de la plateforme, `gunicorn --timeout 600` | Caddy sans délai de réponse par défaut, répartiteur `~/edge-router/` en `stream` (TLS passant) : seul le délai de gunicorn compte |
 | **Contrôles avant déploiement** | CI GitLab de la plateforme | `validate-app.sh` (sûreté du Compose en liste blanche + portes de qualité), `app-test.sh` (tests backend dans un conteneur jetable), test E2E de cloisonnement (`runner/`) |
 | **Règles de projet** | `.cadriciel/CONVENTIONS.md`, `frontend/CONVENTIONS.md` | `FEUILLE_DE_ROUTE.md` (format machine), `CLAUDE.md`, `AGENTS.md` (`_templates/regles/`), `lab-module.json` |
 | **Interface** | Layout « cerema » (PrimeNG, logos Cerema) | Identité **Foyer** (README §2.4) pour les apps nées du gabarit |
@@ -220,8 +230,14 @@ CADRICIEL_AUTH_STRATEGY=keycloak     # jamais « guest » dans le lab : AllowAny
 DEBUG=False                          # le défaut Cerema est True !
 ```
 
-> ⚠️ Le `settings.py` Cerema met `DEBUG=True` par défaut. Le `.env` du scaffold pose déjà
-> `DEBUG=False` : ne pas le retirer.
+> ⚠️ Le `settings.py` Cerema met `DEBUG=True` par défaut, et `SECRET_KEY` a une valeur par défaut
+> publique (doc Cerema 09 § 3.2) : une app qui ne les reçoit pas démarre sans erreur, en mode
+> développement. Le `.env` du scaffold pose déjà `DEBUG=False` et une `SECRET_KEY` aléatoire :
+> ne pas les retirer.
+>
+> ⚠️ `settings.py` charge `backend/.env.local` et `.cadriciel/.store/.env*` **en priorité** sur les
+> variables du conteneur. Aucun de ces fichiers ne doit entrer dans l'image : vérifier
+> `backend/.dockerignore` (`.env*`, `.cadriciel/`).
 
 ### 4.2 Authentification : ajouter les deux contrôles du lab
 
@@ -317,8 +333,13 @@ KEYCLOAK_REQUIRED_GROUPS = os.getenv('KEYCLOAK_REQUIRED_GROUPS', '')
 ```
 
 et **supprimer** (ou neutraliser derrière `if os.getenv('JWT_ISSUER_URI'):`) le bloc qui interroge
-la *discovery* et `load_keycloak_keys()` à l'import : sans quoi un Keycloak indisponible au
-démarrage du conteneur laisse l'API refuser tous les jetons jusqu'au redémarrage suivant.
+la *discovery* et `load_keycloak_keys()` à l'import. La doc Cerema le constate elle-même (02
+§ 5.3) : « les clés sont lues au démarrage de chaque worker » — un Keycloak indisponible au
+démarrage du conteneur (cas courant quand tout le lab redémarre) laisse l'API refuser tous les
+jetons jusqu'au redémarrage suivant, et une rotation de clé du realm fait de même.
+
+Le backend Cerema lit aussi `realm_access.roles` : **ces rôles n'autorisent rien** dans l'app
+(ses rôles sont en base, doc 02 § 4.9). Rien à créer dans le realm `ssolab`.
 
 Différences de comportement à connaître :
 
@@ -346,8 +367,9 @@ USE_X_FORWARDED_HOST = True
 
 ### 4.4 Fichiers statiques
 
-`gunicorn` ne sert pas `STATIC_ROOT`. Le Cerema s'appuie sur la plateforme ; dans le lab, ajouter
-`whitenoise` :
+Le `urls.py` Cerema ne sert `/static/` (assets du Swagger, admin Django) **que si
+`DEBUG=True`** ; hors plateforme, la doc Cerema confie ce rôle au reverse proxy (02 § 4.8). Caddy
+ne voit pas le système de fichiers du conteneur : dans le lab, c'est `whitenoise` qui les sert.
 
 ```python
 MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')   # après SecurityMiddleware
@@ -358,14 +380,22 @@ MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')   # après Se
 whitenoise>=6.7
 ```
 
-Garder `RUN python manage.py collectstatic --noinput` dans le Dockerfile.
+Garder `RUN python manage.py collectstatic --noinput` dans le Dockerfile. Contrôle :
+`https://<DOMAIN>/<APP>-api/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui.css` → 200.
 
 ### 4.5 Tâches asynchrones en *loopback*
 
 Les apps Cerema qui relancent leur propre API en HTTP (ex. `pyabcd`, `ASYNC_LOOPBACK_URL`, défaut
 `http://127.0.0.1:8000`) fonctionnent tel quel : l'appel reste dans le conteneur, sans préfixe
-Caddy, avec le jeton de l'utilisateur (donc le même `azp`). Garder `gunicorn` en
-`--worker-class gthread` comme le Dockerfile Cerema.
+Caddy, avec le jeton de l'utilisateur (donc le même `azp`). Garder **tel quel** le réglage
+gunicorn du Dockerfile Cerema (`--worker-class gthread --workers 2 --threads 4 --timeout 600`,
+doc 01 § 7.4) : le thread de calcul occupe un worker plusieurs minutes. Ne pas lui substituer le
+`gunicorn.conf.py` du gabarit du lab.
+
+Deux limites du modèle Cerema restent vraies dans le lab : **une seule instance d'API** (les
+tâches vivent dans le processus), et les tâches en cours sont **perdues au redémarrage du
+conteneur** — or `setup2.sh <APP>` et `app-restart.sh <APP>` le redémarrent. Ne pas redéployer
+pendant une campagne de calcul.
 
 ---
 
@@ -388,10 +418,17 @@ de configuration n'est à réécrire.
 |---|---|
 | `orionUrl` | `https://<DOMAIN>/auth/realms/ssolab` (issuer public) |
 | `clientId` | `<APP>` |
-| `redirectUri` | `https://<DOMAIN>/<APP>/` |
-| `deconnexionUri` | `https://<DOMAIN>/<APP>/` (la racine du domaine n'est **pas** une URI de retour du client) |
+| `redirectUri` | `https://<DOMAIN>/<APP>/login` (la route `login` de l'app Cerema ; chez le Cerema : `CADRICIEL_CLIENT_REDIRECT_URI`) |
+| `deconnexionUri` | `https://<DOMAIN>/<APP>/logout` (jamais la racine du domaine, qui n'est pas une URI de retour du client) |
 | `serverApiUrl` | `https://<DOMAIN>/<APP>-api` (`main.ts` y ajoute `/api`) |
 | `homePath`, `redirectPage` | inchangés (`/`, `/app`…) |
+
+Côté Keycloak, rien à ajouter : `create-app-client.sh` autorise `https://<DOMAIN>/<APP>/*` (donc
+`/login` et `/logout`) et l'origine `https://<DOMAIN>`. **Exception — le bouton « Authorize » du
+Swagger** revient sur `https://<DOMAIN>/<APP>-api/swagger/oauth2-redirect.html`, hors de ce motif ;
+pour l'app d'un développeur, `--redirect-path` n'est pas une option autorisée dans
+`.keycloak-client-opts` (`validate-app.sh`). Utiliser le Swagger en collant un jeton, ou faire
+ajouter l'URI par le superutilisateur.
 
 ### 5.3 `frontend/nginx-entrypoint.sh` (remplace celui du scaffold)
 
@@ -405,16 +442,23 @@ DIR=/usr/share/nginx/html/assets/config
 mkdir -p "$DIR"
 cat > "$DIR/environment.json" << JSON
 {
+  "runtime":        true,
   "orionUrl":       "${KEYCLOAK_PUBLIC_URL}/realms/${KEYCLOAK_REALM:-ssolab}",
   "clientId":       "${KEYCLOAK_CLIENT_ID}",
-  "redirectUri":    "https://${DOMAIN}/<APP>/",
-  "deconnexionUri": "https://${DOMAIN}/<APP>/",
+  "redirectUri":    "https://${DOMAIN}/<APP>/login",
+  "deconnexionUri": "https://${DOMAIN}/<APP>/logout",
   "serverApiUrl":   "https://${DOMAIN}/<APP>-api"
 }
 JSON
 chmod 644 "$DIR/environment.json"
+# main.ts lit d'abord assets/config.json : garantir son existence (doc Cerema 02 § 4.5).
+[ -f /usr/share/nginx/html/assets/config.json ] || echo '{"runtime": true}' > /usr/share/nginx/html/assets/config.json
 echo "[nginx] environment.json généré."
 ```
+
+Clés en **camelCase**, exactement celles-ci : une clé mal nommée ou vide donne la « navigation
+morte » décrite par la doc Cerema (01 § 7.1) — la page d'accueil s'affiche, les clics ne font rien,
+une URL profonde retombe à la racine.
 
 (`KEYCLOAK_PUBLIC_URL` vaut déjà `https://<DOMAIN>/auth` : `reset_url.sh` le tient à jour.)
 
@@ -488,8 +532,8 @@ COPY package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
 # processor.ts génère app.routes.gen.ts et environment.ts (sans .env : {"runtime": true}).
-RUN node --no-warnings --experimental-strip-types scripts/processor.ts \
- && npx ng build --configuration production
+# `npm run build` appelle `bunx ng build` : les deux étapes sont lancées sans Bun.
+RUN npm run generate && npx ng build
 
 # ── Étape 2 : nginx ─────────────────────────────────────────
 FROM nginx:alpine
@@ -500,7 +544,13 @@ RUN chmod +x /docker-entrypoint.d/40-env-config.sh
 EXPOSE 80
 ```
 
-`frontend/.dockerignore` : au minimum `node_modules`, `dist`, `.angular`, `**/.env*`.
+`frontend/.dockerignore` : au minimum `node_modules`, `dist`, `.angular`, `**/.env*` (un
+`node_modules` de poste écraserait celui de `npm ci`, un `.env` serait recopié par `processor.ts`
+dans `assets/config.json`). C'est la recette de la doc Cerema (02 § 4.5), au contexte de build
+près : `./frontend` ici, la racine du dépôt là-bas.
+
+Le build échoue sans erreur de code si le bundle dépasse les `budgets` de `angular.json` (doc 01
+§ 8) : c'est un réglage de l'app, pas du lab.
 
 > **RAM.** Un build Angular de cette taille dépasse souvent 1,5 Go : renseigner
 > `resources.build_ram_mb` dans `lab-module.json` (§8.3) et, si besoin,
@@ -594,6 +644,39 @@ une migration ou un `.sql` du code, ex. `pg_trgm` exigé par un `excel_sql_funct
 **posée par l'administrateur de l'instance** et la migration rendue tolérante
 (`CREATE EXTENSION IF NOT EXISTS` qui n'échoue pas si l'extension existe).
 
+### 7.1 bis SQL d'installation hors migrations
+
+Certaines apps Cerema exigent du SQL qu'**aucune migration** ne pose : la doc de déploiement de
+l'app le dit (pour `pyabcd`, doc 01 étape 2 bis et 09 § 2.1 : l'extension `pg_trgm` et la
+bibliothèque `excel_sql_functions.sql` du moteur de calcul ; sans elles, les calculs retombent
+**sans le dire** sur le moteur Python, plus lent). Dans le lab :
+
+```bash
+# 1. Premier déploiement : migrate crée le schéma <SCHEMA>.
+bash scripts/setup2.sh <APP> --yes
+
+# 2. Extension : par le superutilisateur de l'instance (le rôle de l'app ne le peut pas).
+#    Instance postgis → conteneur dev-postgis, rôle gisuser ; postgres → dev-postgres, devuser.
+docker exec dev-postgis psql -U gisuser -d <DB_NAME> -v ON_ERROR_STOP=1 \
+  -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+
+# 3. Bibliothèque SQL : avec le rôle de l'app, pour que ses objets lui appartiennent.
+docker exec -i <APP>-backend sh -c 'PGPASSWORD="${DB_PASSWORD:-$POSTGIS_PASSWORD}" \
+  psql -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -v ON_ERROR_STOP=1' \
+  < deploiement/<APP>/backend/<CHEMIN_DU_FICHIER_SQL>
+```
+
+(`psql` doit exister dans l'image backend : sinon ajouter `postgresql-client` au Dockerfile, ou
+jouer le fichier depuis l'hôte avec les identifiants de `infra/dev-roles.env`.) À rejouer à chaque
+release qui modifie le fichier. Vérification : `\dx pg_trgm`, `\df <SCHEMA>.excel_*`.
+
+### 7.1 ter Migrations irréversibles
+
+Le conteneur joue `migrate` à chaque démarrage, et une app Cerema peut porter des migrations
+**irréversibles** (`pyabcd` : `0015`, `0031` qui supprime toutes les cartes chargées — doc 01
+§ 7.6). Avant tout déploiement qui en apporte, sauvegarder : `bash scripts/backup.sh --local`
+(toutes les bases, format `pg_dump -Fc`, restaurables une à une).
+
 ### 7.2 Données initiales
 
 `migrate` joue les migrations Cerema telles quelles. Les exports SQL de reprise (s'il y en a,
@@ -612,8 +695,10 @@ ils s'ajoutent aux deux verrous du lab. Deux réglages :
 
 ### 7.4 Fichiers utilisateurs
 
-Règle du lab (README §3) : **tout fichier utilisateur durable passe par `storage`**. Une app
-Cerema qui écrit dans `MEDIA_ROOT` :
+Règle du lab (README §3) : **tout fichier utilisateur durable passe par `storage`**. Commencer par
+lire ce que l'app écrit réellement (doc Cerema 09 § 6) : `pyabcd`, par exemple, n'écrit rien dans
+`MEDIA_ROOT` et n'emploie pas MinIO — seulement des temporaires dans `/tmp`, **rien à faire**. Une
+app Cerema qui écrit dans `MEDIA_ROOT` ou dans le MinIO de la plateforme :
 
 - contenu **transitoire** (exports, fichiers de calcul supprimés ensuite) : volume nommé du projet,
   non `external`, monté sur `MEDIA_ROOT` — accepté ;
@@ -622,7 +707,13 @@ Cerema qui écrit dans `MEDIA_ROOT` :
   avec `KEYCLOAK_TRUSTED_CLIENTS` côté `storage`). C'est le poste le plus long de la conversion ;
   le traiter comme un lot à part de `FEUILLE_DE_ROUTE.md`.
 
-### 7.5 Groupes LDAP
+### 7.5 Flux sortants
+
+Les appels de l'app vers des services publics (Albert, référentiels IGN, BAN, BDNB, DPE…) partent
+des conteneurs du lab sans filtrage propre à l'app ; la doc Cerema en donne la liste (09 § 7) et,
+pour `pyabcd`, un contrôle (`docker exec -w /app <APP>-backend python pyabcd/thermal_balance/check_outbound.py`).
+
+### 7.6 Groupes LDAP
 
 `<GROUPES>` doit exister dans `sso-lab/ldap/init.ldif` (avec `e2e_member` membre, sinon le test
 de cloisonnement casse en silence). Un nouveau groupe est aussi à ajouter aux apps ouvertes à
@@ -726,10 +817,24 @@ bash scripts/app-status.sh <APP>
 bash scripts/app-logs.sh <APP>
 ```
 
+Contrôles en ligne de commande (adaptés de la doc Cerema 01 § 6 et 02 § 5) :
+
+```bash
+curl -s  https://<DOMAIN>/<APP>-api/api-open/alive                    # le processus répond
+curl -s  https://<DOMAIN>/<APP>-api/swagger.json | head -c 200        # Django démarre proprement
+curl -sI https://<DOMAIN>/<APP>-api/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui.css  # 200 (whitenoise)
+curl -s  https://<DOMAIN>/<APP>/assets/config/environment.json        # valeurs NON vides
+docker exec <APP>-backend python -c "import os,requests;print(requests.get(os.environ['KEYCLOAK_ISSUER_URI']+'/protocol/openid-connect/certs',timeout=5).status_code)"   # 200
+```
+
+(Chemins `api-open/alive`, `swagger.json` : ceux de `pyabcd`, à adapter.)
+
 Vérifications manuelles, dans cet ordre :
 
-1. `https://<DOMAIN>/<APP>/` → page de connexion Keycloak `ssolab`, puis l'app ; F5 sur une route
-   profonde (`/<APP>/app/...`) recharge la bonne page.
+1. `https://<DOMAIN>/<APP>/` → page de connexion Keycloak `ssolab`, retour sur `/<APP>/login` sans
+   boucle, puis l'app ; F5 sur une route profonde (`/<APP>/app/...`) recharge la bonne page ; dans
+   l'onglet *Réseau*, les appels partent vers `https://<DOMAIN>/<APP>-api/api/v1/…`, **pas** vers
+   `https://<DOMAIN>/<APP>/api/…` (symptôme d'un `serverApiUrl` vide).
 2. Un compte **hors** `<GROUPES>` : refus au login (verrou 1) **et** 401 sur un appel direct à
    l'API avec un jeton `admin-cli` (verrou 2) :
    ```bash
@@ -742,7 +847,10 @@ Vérifications manuelles, dans cet ordre :
 3. Swagger : `https://<DOMAIN>/<APP>-api/<CHEMIN_SWAGGER>` s'affiche avec ses ressources statiques
    (sinon : `FORCE_SCRIPT_NAME` / `STATIC_URL` / whitenoise, §4.1 et §4.4).
 4. `<ADMIN_EMAIL>` voit les écrans d'administration de l'app (rôles internes, §7.3).
-5. Déconnexion : retour sur `https://<DOMAIN>/<APP>/`, sans `invalid_redirect_uri`.
+5. Déconnexion : retour sur `https://<DOMAIN>/<APP>/logout`, sans `invalid_redirect_uri`.
+6. Une tâche longue réellement lancée va au bout (pour `pyabcd` : un calcul de groupe suivi dans
+   **Admin → Dev → Tâches asynchrones**, `PENDING` → `SUCCESS` ; `/monitor/queues` est un bouchon
+   qui répond toujours `ok`).
 
 Changement de configuration seule (une clé du `.env`) : `bash scripts/app-restart.sh <APP>`, pas
 `setup2.sh`.
@@ -760,8 +868,9 @@ Changement de configuration seule (une clé du `.env`) : `bash scripts/app-resta
 | 5 | `backend/<DJANGO_PROJECT>/cadriciel/auth/custom_jwt_auth.py` | JWKS interne paresseux + contrôles `azp` et `groups` (contrat `.get()` conservé) |
 | 6 | `backend/requirements.txt` | `whitenoise`, `PyJWT` |
 | 7 | `backend/<DJANGO_PROJECT>/migrations/0001_initial.py` | `ADMINS = ["<ADMIN_EMAIL>"]` ; schéma/extension compatibles §7.1 |
+| 7 bis | Base `<DB_NAME>` | SQL hors migrations (extension par le superutilisateur, bibliothèque par le rôle de l'app) §7.1 bis ; sauvegarde avant migration irréversible §7.1 ter |
 | 8 | `.env` (clés libres) | `CADRICIEL_AUTH_STRATEGY=keycloak`, `DEBUG=False` conservé |
-| 9 | `frontend/nginx-entrypoint.sh` | Écrit `assets/config/environment.json` (§5.3) |
+| 9 | `frontend/nginx-entrypoint.sh` | Écrit `assets/config/environment.json` (§5.3) : `redirectUri` en `/login`, `deconnexionUri` en `/logout` |
 | 10 | `frontend/nginx.conf` | `sub_filter` du `<base href>` vers `/<APP>/` |
 | 11 | `frontend/Dockerfile`, `.dockerignore` | Build Node 22 sans Bun + nginx (§5.7) |
 | 12 | `frontend/src/**` | Chemins absolus, `window.location.origin`, contournement `app-`→`api-` retiré |
