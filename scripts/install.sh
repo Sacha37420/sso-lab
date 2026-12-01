@@ -555,6 +555,12 @@ else
   todo "préparer la base de Keycloak : démarrer infra si besoin, dev-db.sh ensure-keycloak, reset_url.sh"
   if ! $CHECK; then
     if ! running dev-postgres; then
+      # Machine neuve : infra déclare sso-lab_sso-net externe, mais c'est sso-lab qui le
+      # crée — et sso-lab ne démarre qu'après la base keycloak d'infra. On crée le réseau
+      # d'avance avec les étiquettes Compose de sso-lab, qui le reprend comme le sien.
+      docker network inspect sso-lab_sso-net > /dev/null 2>&1 \
+        || run docker network create --label com.docker.compose.project=sso-lab \
+             --label com.docker.compose.network=sso-net sso-lab_sso-net > /dev/null
       bash "$SCRIPT_DIR/recompose_docker.sh" --app infra || fail "l'infra n'a pas démarré (infra/.env complet ?)"
       for _i in $(seq 1 60); do docker exec dev-postgres pg_isready -q 2>/dev/null && break; sleep 2; done
       docker exec dev-postgres pg_isready -q 2>/dev/null || fail "dev-postgres ne répond pas (docker logs dev-postgres)"

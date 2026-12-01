@@ -222,7 +222,10 @@ fi
 printf "\n  Test accès Keycloak depuis l'extérieur : %s\n" "$KC_WAN_CHECK"
 # (sans -f ni « || echo 000 » : curl écrit déjà 000 quand il échoue, et les deux
 # ensemble donnaient « 000000 », qui n'entrait jamais dans la branche « injoignable »)
-HTTP_CODE=$(curl -s --max-time 8 -o /dev/null -w "%{http_code}" "$KC_WAN_CHECK" 2>/dev/null); HTTP_CODE="${HTTP_CODE:-000}"
+# « || true » : sous set -e, un curl en échec (connexion refusée, Keycloak pas
+# encore démarré au premier passage d'install.sh) arrêtait tout le script ici,
+# au lieu de compter un avertissement. Sa sortie (« 000 ») est gardée telle quelle.
+HTTP_CODE=$(curl -s --max-time 8 -o /dev/null -w "%{http_code}" "$KC_WAN_CHECK" 2>/dev/null) || true; HTTP_CODE="${HTTP_CODE:-000}"
 if [[ "$HTTP_CODE" =~ ^[23] ]]; then
   echo "  ✅  Keycloak répond (HTTP $HTTP_CODE)."
 elif [[ "$HTTP_CODE" == "000" ]]; then

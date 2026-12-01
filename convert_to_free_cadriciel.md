@@ -115,18 +115,22 @@ Voie normale : `lab-admin` → Projets → « Nouveau projet » (type Django + A
 équivalente (README §2.1) :
 
 ```bash
-# nom, type 4, ports auto (Entrée), scaffold Docker, groupes, instance (1=postgres, 2=postgis)
-bash scripts/new-app.sh --owner <UID>
-#   Nom ................. <APP>
-#   Type ................ 4  (Django + Angular)
-#   Groupe(s) LDAP ...... <GROUPES>
-#   Instance ............ <INSTANCE>
+# nom, type 4, ports auto (Entrée ×2), PAS de scaffold (n), groupes, instance (1=postgres, 2=postgis)
+printf '<APP>\n4\n\n\nn\n<GROUPES>\n<1=postgres_2=postgis>\n' | bash scripts/new-app.sh --owner <UID>
 ```
 
-`new-app.sh` écrit `deploiement/<APP>/` (backend, frontend, `docker-compose.yml`, Dockerfiles,
-`nginx.conf`, `nginx-entrypoint.sh`, `.env`, `.keycloak-client-opts`, `FEUILLE_DE_ROUTE.md`,
-`CLAUDE.md`, `AGENTS.md`, `lab-module.json`, `frontend/e2e/cloisonnement.spec.ts`), une ligne dans
-`.owners` et `.ports`, et le schéma `<APP>` dans `<DB_NAME>`.
+Répondre **« n » à « Scaffolder le projet »** : le code Django/Angular généré serait aussitôt
+remplacé par celui du Cerema, et le scaffold télécharge Django, Angular et leurs dépendances pour
+rien. En contrepartie, `new-app.sh` ne pose alors **pas** `frontend/e2e/cloisonnement.spec.ts` :
+le copier depuis le gabarit (§3.3). `--owner <UID>`, même pour le superutilisateur, inscrit l'app
+dans `.owners` : c'est ce qui lui fait suivre le chemin « à portes » (validation, tests backend,
+test de cloisonnement) au lieu du chemin historique sans test.
+
+`new-app.sh` écrit `deploiement/<APP>/` (`docker-compose.yml`, `backend/Dockerfile`,
+`backend/requirements.txt`, `frontend/Dockerfile`, `nginx.conf`, `nginx-entrypoint.sh`, `.env`,
+`.keycloak-client-opts`, `FEUILLE_DE_ROUTE.md`, `CLAUDE.md`, `AGENTS.md`, `lab-module.json`,
+`install.sh`, `install.bat`), une ligne dans `.owners` et `.ports`, et le schéma `<APP>` dans
+`<DB_NAME>`, possédé par `<DB_USER>`.
 
 > **Schéma.** Le schéma créé porte le nom de l'app. Si le code Cerema écrit son schéma **en dur**
 > dans du SQL brut (cas de `pyabcd` : `pyabcd.kind`, `pyabcd.inputs`… et `CREATE SCHEMA pyabcd`
@@ -141,7 +145,8 @@ LAB_GIT_AUTHOR_NAME="Prénom Nom" LAB_GIT_AUTHOR_EMAIL=<ADMIN_EMAIL> \
   bash scripts/app-register.sh <APP> https://github.com/<GITHUB_OWNER>/<APP>.git
 ```
 
-(Fait d'un seul geste par `lab-admin` / le moteur.) Si le dépôt Cerema doit garder son
+(Fait d'un seul geste par `lab-admin` / le moteur.) `app-register.sh` n'accepte qu'une URL
+`https://hôte/chemin`, sans identifiants. Si le dépôt Cerema doit garder son
 historique, pousser plutôt l'historique Cerema dans ce dépôt **avant** la copie du §3.3, puis
 committer la conversion par-dessus.
 
@@ -169,8 +174,11 @@ cd deploiement/<APP>
 rm -rf backend && cp -a <SOURCE_CEREMA>/backend ./backend
 # frontend : copier sans écraser les fichiers du lab
 rsync -a --exclude node_modules --exclude dist --exclude .angular \
-      --exclude e2e/cloisonnement.spec.ts --exclude nginx.conf --exclude nginx-entrypoint.sh \
+      --exclude nginx.conf --exclude nginx-entrypoint.sh \
       <SOURCE_CEREMA>/frontend/ ./frontend/
+# test de cloisonnement : copie inchangée du gabarit (absent sans scaffold)
+mkdir -p frontend/e2e && cp ../../_templates/django-angular/frontend/e2e/cloisonnement.spec.ts frontend/e2e/
+# install.sh / install.bat : à supprimer si lab-module.json passe à "install": null (§8.3)
 # Hors build, à titre documentaire seulement (facultatif) :
 #   <SOURCE_CEREMA>/{.cadriciel,kubernetes,docker,start-*.sh,nginx.conf}
 ```
@@ -282,7 +290,7 @@ class _Utilisateur(SimpleNamespace):
 
 
 class CustomJWTAuthentication(BaseAuthentication):
-    """Jeton Keycloak du realm ssolab : signature (JWKS interne), puis les deux
+    """Jeton Keycloak du realm ssolab : signature (JWKS du realm), puis les deux
     contrôles imposés par le lab — client émetteur (azp) et groupe LDAP."""
 
     _jwks = None
@@ -290,9 +298,9 @@ class CustomJWTAuthentication(BaseAuthentication):
     @classmethod
     def _client_jwks(cls):
         if cls._jwks is None:
-            # URL INTERNE (réseau sso-net) : ne dépend ni du DNS public ni d'un
-            # aller-retour par la box. Clés chargées à la première requête, pas
-            # à l'import de settings.py.
+            # KEYCLOAK_ISSUER_URI : l'issuer PUBLIC (https://<DOMAIN>/auth/realms/ssolab),
+            # que reset_url.sh écrit dans le .env de chaque app. Clés chargées à la
+            # première requête, pas à l'import de settings.py.
             issuer = settings.KEYCLOAK_ISSUER_URI.rstrip('/')
             cls._jwks = PyJWKClient(f'{issuer}/protocol/openid-connect/certs', cache_keys=True)
         return cls._jwks
@@ -327,7 +335,7 @@ class CustomJWTAuthentication(BaseAuthentication):
 Dans `settings.py` :
 
 ```python
-KEYCLOAK_ISSUER_URI = os.getenv('KEYCLOAK_ISSUER_URI', 'http://keycloak:8080/realms/ssolab')
+KEYCLOAK_ISSUER_URI = os.getenv('KEYCLOAK_ISSUER_URI', '')   # écrit par reset_url.sh
 KEYCLOAK_CLIENT_ID = os.getenv('KEYCLOAK_CLIENT_ID', '<APP>')
 KEYCLOAK_REQUIRED_GROUPS = os.getenv('KEYCLOAK_REQUIRED_GROUPS', '')
 ```
@@ -337,6 +345,12 @@ la *discovery* et `load_keycloak_keys()` à l'import. La doc Cerema le constate 
 § 5.3) : « les clés sont lues au démarrage de chaque worker » — un Keycloak indisponible au
 démarrage du conteneur (cas courant quand tout le lab redémarre) laisse l'API refuser tous les
 jetons jusqu'au redémarrage suivant, et une rotation de clé du realm fait de même.
+
+> **`KEYCLOAK_ISSUER_URI` est l'issuer public**, pas `http://keycloak:8080/…` (valeur du
+> `.env` scaffoldé, que `reset_url.sh` remplace par `https://<DOMAIN>/auth/realms/ssolab`, comme pour
+> toutes les apps du lab). Le backend joint donc Keycloak **par le domaine** : il faut que le
+> conteneur résolve `<DOMAIN>` et lui fasse confiance — vrai dans le lab réel (DNS public,
+> certificat Let's Encrypt), comme pour `storage` ou `carto-lab`.
 
 Le backend Cerema lit aussi `realm_access.roles` : **ces rôles n'autorisent rien** dans l'app
 (ses rôles sont en base, doc 02 § 4.9). Rien à créer dans le realm `ssolab`.
@@ -386,16 +400,60 @@ Garder `RUN python manage.py collectstatic --noinput` dans le Dockerfile. Contr�
 ### 4.5 Tâches asynchrones en *loopback*
 
 Les apps Cerema qui relancent leur propre API en HTTP (ex. `pyabcd`, `ASYNC_LOOPBACK_URL`, défaut
-`http://127.0.0.1:8000`) fonctionnent tel quel : l'appel reste dans le conteneur, sans préfixe
-Caddy, avec le jeton de l'utilisateur (donc le même `azp`). Garder **tel quel** le réglage
-gunicorn du Dockerfile Cerema (`--worker-class gthread --workers 2 --threads 4 --timeout 600`,
-doc 01 § 7.4) : le thread de calcul occupe un worker plusieurs minutes. Ne pas lui substituer le
-`gunicorn.conf.py` du gabarit du lab.
+`http://127.0.0.1:8000`) le font avec le jeton de l'utilisateur (donc le même `azp`) — mais **avec
+le chemin que le navigateur a envoyé**, qui porte le préfixe public `/<APP>-api`. Le rappel part
+directement sur gunicorn : Django répond 404 (`Not Found: /<APP>-api/<APP>-api/api/v1/…` dans les
+journaux, constaté à l'essai). Retirer le préfixe avant l'appel, là où l'URL est construite (pour
+`pyabcd` : `api/v1/tasks/async_*_task.py`, `url = f"{base_url}{path}"`) :
+
+```python
+# api/v1/tasks/chemin_local.py
+from django.conf import settings
+
+def chemin_local(path: str) -> str:
+    """Chemin public (/<APP>-api/api/v1/…) → chemin local (/api/v1/…) ; inchangé sans préfixe."""
+    prefixe = (getattr(settings, 'FORCE_SCRIPT_NAME', None) or '').rstrip('/')
+    if prefixe and (path == prefixe or path.startswith(prefixe + '/')):
+        return path[len(prefixe):] or '/'
+    return path
+```
+
+et `url = f"{base_url}{chemin_local(path)}"` dans chaque tâche. Sans préfixe (plateforme Cerema),
+rien ne change.
+
+Garder le réglage gunicorn du Dockerfile Cerema (`--worker-class gthread --workers 2 --threads 4
+--timeout 600`, doc 01 § 7.4) : le thread de calcul occupe un worker plusieurs minutes. Ne pas lui
+substituer les valeurs du `gunicorn.conf.py` du gabarit — mais lui **ajouter** sa parade
+`SCRIPT_NAME` (§4.6).
 
 Deux limites du modèle Cerema restent vraies dans le lab : **une seule instance d'API** (les
 tâches vivent dans le processus), et les tâches en cours sont **perdues au redémarrage du
 conteneur** — or `setup2.sh <APP>` et `app-restart.sh <APP>` le redémarrent. Ne pas redéployer
 pendant une campagne de calcul.
+
+---
+
+### 4.6 gunicorn et `SCRIPT_NAME` (sinon : 500 sur tout)
+
+Le `.env` du lab porte `SCRIPT_NAME=/<APP>-api`. **gunicorn lit lui-même cette variable** et
+rejette toute requête dont le chemin ne commence pas par elle — or Caddy retire ce préfixe avant
+de transmettre. Résultat constaté à l'essai : **500 sur chaque appel**, et dans les journaux
+`Request path '/api/…' does not start with SCRIPT_NAME '/<APP>-api'`. Le gabarit du lab règle ce
+cas dans son `gunicorn.conf.py` ; l'app convertie doit en faire autant :
+
+```python
+# backend/gunicorn.conf.py
+import os
+
+def post_worker_init(worker):
+    # Django a déjà lu SCRIPT_NAME (FORCE_SCRIPT_NAME) : on la retire pour gunicorn seul.
+    os.environ.pop('SCRIPT_NAME', None)
+```
+
+```dockerfile
+CMD ["gunicorn", "-c", "gunicorn.conf.py", "--bind", "0.0.0.0:8000", "--worker-class", "gthread", \
+     "--workers", "2", "--threads", "4", "--timeout", "600", "<DJANGO_PROJECT>.wsgi:application"]
+```
 
 ---
 
@@ -460,7 +518,8 @@ Clés en **camelCase**, exactement celles-ci : une clé mal nommée ou vide donn
 morte » décrite par la doc Cerema (01 § 7.1) — la page d'accueil s'affiche, les clics ne font rien,
 une URL profonde retombe à la racine.
 
-(`KEYCLOAK_PUBLIC_URL` vaut déjà `https://<DOMAIN>/auth` : `reset_url.sh` le tient à jour.)
+(`KEYCLOAK_PUBLIC_URL` vaut déjà `https://<DOMAIN>/auth` : `reset_url.sh` le tient à jour.
+`KEYCLOAK_REALM` n'est **pas** dans le `.env` d'une app : le défaut `ssolab` du script s'applique.)
 
 ### 5.4 `frontend/nginx.conf` : servir sous `/<APP>/`
 
@@ -501,7 +560,41 @@ server {
   relatifs (`'assets/…'`) ;
 - `window.location.origin` utilisé comme URL de l'app (ex. défaut de `redirectUri` dans
   `AuthService`) → utiliser `document.baseURI` ;
-- navigations `window.location.href = '/…'` → passer par le `Router`.
+- navigations `window.location.href = '/…'` → passer par le `Router` ;
+- URL **fabriquées pour être partagées ou envoyées au serveur** à partir de
+  `window.location.origin` : elles perdent le préfixe `/<APP>/`. Cas réels dans `pyabcd` : le lien
+  « copier l'URL avec les filtres » (`filter_service.ts`) et le `base_url` envoyé à
+  `/v1/batgenerateaccesskeys` pour les clés d'accès public (`group-kind-selector.component.ts`).
+  Remplacer par `new URL(chemin_relatif, document.baseURI)` et
+  `document.baseURI.replace(/\/$/, '')`.
+
+- `window.location.pathname` repris comme **route Angular** (`router.navigateByUrl(pathname)`) :
+  sous `/<APP>/`, ce chemin porte déjà le préfixe et le routeur l'ajoute une seconde fois. Cas réel
+  dans `pyabcd` (`AuthService.consumeRedirectUrl`) : retour de déconnexion sur
+  `/<APP>/<APP>/logout`, et même défaut sur un lien profond ouvert avec une session active.
+  Retirer le préfixe du `<base href>` :
+  ```ts
+  const cheminSousLaBase = (pathname: string): string => {
+      const base = new URL(document.baseURI).pathname.replace(/\/+$/, '');
+      return base && (pathname === base || pathname.startsWith(base + '/'))
+          ? pathname.slice(base.length) || '/' : pathname;
+  };
+  ```
+
+Recherche utile : `grep -rnE "['\"(]/assets/|url\(/|location\.(origin|pathname)|location\.href\s*=\s*['\"]/" frontend/src`.
+
+### 5.4 bis L'entrée de l'app doit lancer la connexion
+
+Le test de cloisonnement du lab (§8.2) ouvre `https://<DOMAIN>/<APP>/` et y attend **le formulaire
+Keycloak** (le gabarit du lab démarre en `login-required`). Une app Cerema ouvre souvent sur une
+page d'accueil **publique** : le formulaire n'apparaît jamais, et les trois cas du test échouent
+(constaté à l'essai : dépassement de délai, puis « non-membre » en échec). Faire pointer la racine
+vers une route protégée, la page publique restant servie à son adresse :
+
+```ts
+// app.routes.ts — avant : { path: '', redirectTo: 'home', pathMatch: 'full' }
+{ path: '', redirectTo: 'app', pathMatch: 'full' },   // route protégée par l'AuthGuard
+```
 
 ### 5.5 Contournements propres à la plateforme Cerema
 
@@ -568,7 +661,10 @@ qui joue `migrate`, gunicorn). Deux points :
 - il installe `libgdal-dev gcc g++` : **garder** si l'app utilise GDAL (et alors `<INSTANCE>` =
   `postgis`) ;
 - `ENV DJANGO_SETTINGS_MODULE=<DJANGO_PROJECT>.settings` et
-  `CMD [... "<DJANGO_PROJECT>.wsgi:application"]` : vérifier le nom du paquet.
+  `CMD [... "<DJANGO_PROJECT>.wsgi:application"]` : vérifier le nom du paquet ;
+- `CMD` : ajouter `-c gunicorn.conf.py` (§4.6) ;
+- `psql` n'est pas dans `python:3.12-slim` : ajouter `postgresql-client` à l'`apt-get install` si
+  l'on veut jouer le SQL hors migrations depuis le conteneur (§7.1 bis).
 
 ### 6.2 `docker-compose.yml`
 
@@ -740,7 +836,9 @@ python manage.py test
 **Objectif :** <APP_TITLE> démarre dans le lab, authentifié par le realm ssolab et réservé à <GROUPES>.
 **Tâches :**
 - [ ] settings : correspondance des variables, FORCE_SCRIPT_NAME, whitenoise, DEBUG=False
-- [ ] CustomJWTAuthentication : JWKS interne, contrôles azp et groupes
+- [ ] CustomJWTAuthentication : JWKS lu à la première requête, contrôles azp et groupes
+- [ ] gunicorn.conf.py (SCRIPT_NAME), préfixe retiré des rappels internes
+- [ ] racine de l'app vers une route protégée (test de cloisonnement)
 - [ ] frontend : nginx-entrypoint (environment.json), base href /<APP>/, Dockerfile
 - [ ] ADMINS = ["<ADMIN_EMAIL>"]
 - [ ] fichiers durables : <transitoires | migrés vers storage | lot suivant>
@@ -755,12 +853,17 @@ python manage.py test
 transitoire `CREATEDB`. Si les tests Cerema exigent une base ou un réseau qui n'existent pas dans
 le lab (le lanceur sans base de `pyabcd`, par exemple), mettre ici la commande qui passe
 réellement (`python run_pure_tests.py -q`), ou `aucune` en le justifiant — jamais une commande
-rouge en sachant qu'elle l'est.
+rouge en sachant qu'elle l'est. Si la suite d'origine porte déjà des tests rouges (à l'essai, 4
+tests de `pyabcd` sur 1 589 l'étaient avant toute conversion, dont un qui lit `.doc/`, hors du
+contexte de build), `app-test.sh` arrête le déploiement : mettre une sélection verte, et
+**nommer** dans la feuille de route les tests rouges hérités, à corriger dans un lot dédié.
 
 ### 8.2 Test de cloisonnement
 
 `frontend/e2e/cloisonnement.spec.ts` est la copie du gabarit, **inchangée** (le runner joue
-toujours le gabarit). Il vérifie qu'un compte membre entre et qu'un compte hors groupe est refusé.
+toujours le gabarit). Il vérifie qu'un compte membre entre et qu'un compte hors groupe est refusé,
+au premier login comme avec une session SSO déjà active. Il suppose que l'entrée de l'app lance la
+connexion (§5.4 bis).
 
 ### 8.3 `lab-module.json`
 
@@ -785,7 +888,8 @@ toujours le gabarit). Il vérifie qu'un compte membre entre et qu'un compte hors
 ```
 
 (`requires.modules` : retirer `storage` si l'app n'y écrit pas. `install: null` sauf script
-d'installation hôte, qui n'est de toute façon pas joué pour l'app d'un développeur.)
+d'installation hôte, qui n'est de toute façon pas joué pour l'app d'un développeur — et alors
+**supprimer** les `install.sh` / `install.bat` posés par `new-app.sh`.)
 
 ### 8.4 `CLAUDE.md` / `AGENTS.md`
 
@@ -835,14 +939,16 @@ Vérifications manuelles, dans cet ordre :
    boucle, puis l'app ; F5 sur une route profonde (`/<APP>/app/...`) recharge la bonne page ; dans
    l'onglet *Réseau*, les appels partent vers `https://<DOMAIN>/<APP>-api/api/v1/…`, **pas** vers
    `https://<DOMAIN>/<APP>/api/…` (symptôme d'un `serverApiUrl` vide).
-2. Un compte **hors** `<GROUPES>` : refus au login (verrou 1) **et** 401 sur un appel direct à
-   l'API avec un jeton `admin-cli` (verrou 2) :
+2. Un compte **hors** `<GROUPES>` : refus au login (verrou 1) — c'est ce que vérifie le test de
+   cloisonnement. Verrou 2 : un jeton `admin-cli` est refusé (401) **même pour un membre** du
+   groupe, puisqu'il n'est pas émis pour le client `<APP>` :
    ```bash
    TOKEN=$(curl -s -d grant_type=password -d client_id=admin-cli \
-     -d username=<COMPTE_HORS_GROUPE> -d password='<MOT_DE_PASSE>' \
+     -d username=<COMPTE_MEMBRE> -d password='<MOT_DE_PASSE>' \
      https://<DOMAIN>/auth/realms/ssolab/protocol/openid-connect/token | jq -r .access_token)
    curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" \
-     https://<DOMAIN>/<APP>-api/api/v1/<ENDPOINT_PROTEGE>     # attendu : 401
+     https://<DOMAIN>/<APP>-api/api/v1/<ENDPOINT_PROTEGE>
+   # attendu : 401 {"detail":"Jeton émis pour un autre client que '<APP>'."}
    ```
 3. Swagger : `https://<DOMAIN>/<APP>-api/<CHEMIN_SWAGGER>` s'affiche avec ses ressources statiques
    (sinon : `FORCE_SCRIPT_NAME` / `STATIC_URL` / whitenoise, §4.1 et §4.4).
@@ -865,7 +971,9 @@ Changement de configuration seule (une clé du `.env`) : `bash scripts/app-resta
 | 2 | — | Dépôt GitHub + `app-register.sh` |
 | 3 | `backend/`, `frontend/` | Code Cerema versé, fichiers du lab conservés (§3.3) |
 | 4 | `backend/<DJANGO_PROJECT>/settings.py` | Bloc de correspondance des variables ; `FORCE_SCRIPT_NAME`/`STATIC_URL` ; `KEYCLOAK_*` ; suppression de la *discovery* à l'import ; proxy SSL ; whitenoise |
-| 5 | `backend/<DJANGO_PROJECT>/cadriciel/auth/custom_jwt_auth.py` | JWKS interne paresseux + contrôles `azp` et `groups` (contrat `.get()` conservé) |
+| 5 | `backend/<DJANGO_PROJECT>/cadriciel/auth/custom_jwt_auth.py` | JWKS lu à la première requête + contrôles `azp` et `groups` (contrat `.get()` conservé) |
+| 5 bis | `backend/gunicorn.conf.py`, `backend/Dockerfile` | `post_worker_init` qui retire `SCRIPT_NAME` ; `CMD` avec `-c gunicorn.conf.py` (§4.6) |
+| 5 ter | Tâches de rappel interne | Préfixe public retiré du chemin (`chemin_local`, §4.5) |
 | 6 | `backend/requirements.txt` | `whitenoise`, `PyJWT` |
 | 7 | `backend/<DJANGO_PROJECT>/migrations/0001_initial.py` | `ADMINS = ["<ADMIN_EMAIL>"]` ; schéma/extension compatibles §7.1 |
 | 7 bis | Base `<DB_NAME>` | SQL hors migrations (extension par le superutilisateur, bibliothèque par le rôle de l'app) §7.1 bis ; sauvegarde avant migration irréversible §7.1 ter |
@@ -873,7 +981,7 @@ Changement de configuration seule (une clé du `.env`) : `bash scripts/app-resta
 | 9 | `frontend/nginx-entrypoint.sh` | Écrit `assets/config/environment.json` (§5.3) : `redirectUri` en `/login`, `deconnexionUri` en `/logout` |
 | 10 | `frontend/nginx.conf` | `sub_filter` du `<base href>` vers `/<APP>/` |
 | 11 | `frontend/Dockerfile`, `.dockerignore` | Build Node 22 sans Bun + nginx (§5.7) |
-| 12 | `frontend/src/**` | Chemins absolus, `window.location.origin`, contournement `app-`→`api-` retiré |
+| 12 | `frontend/src/**` | Chemins absolus, `window.location.origin` / `pathname`, contournement `app-`→`api-` retiré ; racine vers une route protégée (§5.4 bis) |
 | 13 | `docker-compose.yml` | Celui du scaffold ; services Cerema `postgres`/`keycloak`/`pgadmin` exclus |
 | 14 | Fichiers durables | Transitoire en volume du projet, durable vers `storage` |
 | 15 | `FEUILLE_DE_ROUTE.md`, `lab-module.json`, `cloisonnement.spec.ts` | Portes de qualité (§8) |
@@ -893,3 +1001,43 @@ Changement de configuration seule (une clé du `.env`) : `bash scripts/app-resta
 - L'identité visuelle : l'app garde le layout « cerema ». La migration vers l'identité **Foyer**
   (README §2.4) est un lot séparé, facultatif pour une app convertie ; retirer en revanche les
   logos et la marque Cerema si l'app est exposée publiquement hors du Cerema.
+
+---
+
+## 12. Essai du 2026-12-01
+
+Ce guide a été déroulé de bout en bout sur `pyabcd`, dans un sso-lab réduit monté pour l'occasion
+(`install.sh --until 9` : `infra`, `sso-lab`, runner), avec le faux domaine `lab.test`. Les
+corrections apportées par l'essai sont intégrées aux sections ci-dessus (§3.1, §3.3, §4.2, §4.5,
+§4.6, §5.4, §5.4 bis, §6.1, §8.1, §9).
+
+**Vérifié** :
+
+| Étape | Résultat |
+|---|---|
+| `new-app.sh` (type 4, sans scaffold, postgis, `--owner`) puis code versé | schéma `pyabcd` dans `gis_<UID>`, possédé par `dev_<UID>` |
+| `validate-app.sh` | accepté (sûreté du Compose et portes de qualité) |
+| Build backend (GDAL, `collectstatic`) et frontend (Node 22 sans Bun) | images construites |
+| `app-test.sh` | vert après sélection (§8.1) ; rouge — et déploiement arrêté — avec la suite complète |
+| `setup2.sh <APP> --yes` | client Keycloak, flow `require-<APP>`, `KEYCLOAK_REQUIRED_GROUPS`, migrations, démarrage |
+| Test de cloisonnement (runner) | **3/3** : membre accepté, non-membre refusé au premier login et avec session SSO |
+| Verrou 2 | 401 sans jeton ; 401 « émis pour un autre client » avec un jeton `admin-cli` d'un membre |
+| Connexion navigateur | retour sur `/<APP>/login`, `<ADMIN_EMAIL>` reconnu `ADMIN`, appels API en 200, tâche asynchrone en 202 puis suivie |
+| Lien profond avec session, déconnexion | bonnes adresses (après la correction du §5.4) |
+| Swagger, statiques (`whitenoise`), `environment.json` | 200, valeurs non vides |
+| SQL hors migrations (§7.1 bis) | `pg_trgm` posé, 11 fonctions `excel_*` chargées par le rôle de l'app |
+
+**Propre au bac à sable de l'essai, à ne pas reproduire** : certificat du proxy injecté dans les
+builds et base Ubuntu pour le backend (miroirs Debian et `quay.io` inaccessibles), images Keycloak
+et `oauth2-proxy` récupérées autrement, `local_certs` dans le Caddyfile et `ignoreHTTPSErrors` dans
+le runner (faux domaine sans certificat public), résolution de `lab.test` ajoutée à la main dans
+les conteneurs, dépôt de l'app sur un `origin` local (`LAB_GIT_ALLOW_FILE=1`) faute de dépôt
+GitHub.
+
+**Non vérifié** : le domaine réel et Let's Encrypt, `lab-admin` / le moteur (`--until 9`),
+`storage` (l'app n'y écrit pas), un calcul complet sur des données réelles.
+
+**Défauts du lab trouvés au passage**, corrigés dans la même branche que cette mise à jour :
+`reset_url.sh` s'arrêtait sous `set -e` quand Keycloak ne répondait pas encore (première
+installation) ; `install.sh` démarrait `infra` avant que le réseau `sso-lab_sso-net`, déclaré
+externe par `infra`, n'existe (machine neuve).
