@@ -6,7 +6,10 @@
 #     pas monté du tout dans la pile de test, la vraie caméra ne peut pas être ouverte ;
 #   * mode testsrc : mire et bip à la place des périphériques ;
 #   * haut-parleurs : /etc/asound.conf de test (verify/asound.test.conf) — « lmt_ok » joue dans
-#     un fichier du volume lmt-speakerout (lu par verify/speakerprobe.py), sans carte son.
+#     un fichier du volume lmt-speakerout (lu par verify/speakerprobe.py), sans carte son ;
+#   * mixeur (contrat haut-parleur v2) : faux amixer (verify/fakeamixer.sh) devant le vrai, qui
+#     rend pour la carte « LmtSonde » le contenu posé par verify/fakemixer.py (volume lmt-fakemixer)
+#     et note toute écriture ; les autres cartes vont au vrai amixer (qui échoue : aucune carte).
 # Tout le reste (absence de `devices:`, règles cgroup, réseaux, identités) est celui de la
 # production : c'est lui qui est éprouvé.
 services:
@@ -24,8 +27,11 @@ services:
       - fakesnd:/dev/snd
       - ./verify/asound.test.conf:/etc/asound.conf:ro
       - speakerout:/speaker-out
+      - fakemixer:/fakemixer:ro
+      - ./verify/fakeamixer.sh:/usr/local/bin/amixer:ro
 volumes:
   fakesys: {external: true, name: lmt-fakesys}
   fakedev: {external: true, name: lmt-fakedev}
   fakesnd: {external: true, name: lmt-fakesnd}
   speakerout: {external: true, name: lmt-speakerout}
+  fakemixer: {external: true, name: lmt-fakemixer}

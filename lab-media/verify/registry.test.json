@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_doc": "Registre de la pile de test de verify.sh : deux apps fictives aux préfixes distincts ; appa possède aussi les préfixes des webcams et des haut-parleurs (rôle de peripheriques). Haut-parleurs sur faux matériel ALSA (verify/asound.test.conf) : hp-test joue dans un fichier, hp-mixeur et hp-sortie visent une carte absente (échec du mixeur, échec de la sortie). appc : URL du hook lue dans .env (read_hook_env), chemin appc/a en publication WebRTC relayée (whip) ; \"publish\": true pour prouver que ses identifiants n'y ouvrent rien.",
+  "_doc": "Registre de la pile de test de verify.sh : deux apps fictives aux préfixes distincts ; appa possède aussi les préfixes des webcams et des haut-parleurs (rôle de peripheriques). Haut-parleurs sur faux matériel ALSA (verify/asound.test.conf) : hp-test joue dans un fichier, hp-mixeur et hp-sortie visent une carte absente (échec du mixeur, échec de la sortie) ; hp-sonde (contrat v2, état de la sortie) lit un FAUX mixeur (verify/fakeamixer.sh, contenu posé par verify/fakemixer.py d'après le relevé réel verify/pch.contents.txt) et joue dans le PCM null. appc : URL du hook lue dans .env (read_hook_env), chemin appc/a en publication WebRTC relayée (whip) ; \"publish\": true pour prouver que ses identifiants n'y ouvrent rien.",
   "apps": {
     "appa": {
       "prefixes": [
@@ -69,6 +69,22 @@
         "model": "Carte absente (sortie)",
         "pcm": "plughw:CARD=Absente,DEV=0",
         "mixer": null
+      },
+      "hp-sonde": {
+        "model": "Faux mixeur (état de la sortie)",
+        "pcm": "null",
+        "mixer": {
+          "card": "LmtSonde"
+        },
+        "jack": "Line Out Jack",
+        "chain": [
+          "Master",
+          "Line Out"
+        ],
+        "auto_mute_by": [
+          "Front Headphone Jack"
+        ],
+        "min_volume_pct": 20
       }
     }
   },

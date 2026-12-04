@@ -5,7 +5,7 @@
 - Contrats : `chantiers/lab-media/CONTRAT.md` ; webcams : `chantiers/webcams/CONTRAT.md` ; haut-parleur : `chantiers/haut-parleur/CONTRAT.md` ; chemins « publication WebRTC relayée » et URL de hook hors du dépôt : chantier `ecran` (I1).
 - API des apps (fait foi) : [`API.md`](API.md).
 - Bascule depuis `peripheriques` : [`BASCULE.md`](BASCULE.md).
-- Preuve rejouable : `bash lab-media/verify.sh` (environ 13 minutes sur l’hôte chargé, 194 contrôles, pile isolée `lmt-*`, faux matériel : la vraie caméra n'est ni montée ni ouverte, aucune carte son n'est ouverte et aucun son ne sort).
+- Preuve rejouable : `bash lab-media/verify.sh` (environ 14 minutes sur l’hôte chargé, 234 contrôles, pile isolée `lmt-*`, faux matériel : la vraie caméra n'est ni montée ni ouverte, aucune carte son n'est ouverte et aucun son ne sort).
 
 ## Les pièces
 
@@ -25,17 +25,17 @@
 |---|---|
 | `lab-media` | MediaMTX 1.21.1, épinglé par digest. `authMethod: http`, `authHTTPExclude` vide : chaque action passe par `lab-media-auth`. |
 | `lab-media-auth` | Python, bibliothèque standard seule. Répond au hook de MediaMTX, expose l'API de contrôle des apps, découvre les webcams (sysfs), tient leur inventaire et le plan de capture, et écrit la configuration de MediaMTX à partir du registre et de l'inventaire. |
-| `lab-media-capture` | Superviseur + un ffmpeg par webcam du plan (au plus `MEDIA_CAPTURE_MAX`) : ouvre la webcam (et son micro s'il y en a un), encode une fois, publie `webcam/<id>/{av,video[,audio]}`. Et un lecteur par haut-parleur déclaré : joue sur la sortie ALSA ce qui est publié sur `speaker/<id>`. Profil Compose `capture` : la brique tourne sans lui. |
+| `lab-media-capture` | Superviseur + un ffmpeg par webcam du plan (au plus `MEDIA_CAPTURE_MAX`) : ouvre la webcam (et son micro s'il y en a un), encode une fois, publie `webcam/<id>/{av,video[,audio]}`. Et un lecteur par haut-parleur déclaré : joue sur la sortie ALSA ce qui est publié sur `speaker/<id>`, et la boucle imposée quand personne ne parle. Profil Compose `capture` : la brique tourne sans lui. |
 
 | Fichier | Rôle |
 |---|---|
-| `docker-compose.yml` | Les trois services, leurs trois réseaux, les volumes `config`, `state` et `speakers`. |
+| `docker-compose.yml` | Les trois services, leurs trois réseaux, les volumes `config`, `state`, `speakers` et `loops` (messages des boucles imposées : **hors sauvegarde**). |
 | `registry.json` | Le registre : apps, préfixes, sources, chemins, section `devices` (préfixe des webcams, rétention, entrée héritée, haut-parleurs déclarés). Aucun secret. |
 | `.env` (non versionné) | Secrets et réglages ; modèle : `.env.example`. |
 | `auth/labmediaauth/` | `registry.py` (registre, génération de `mediamtx.yml`), `server.py` (hook et API), `devices.py` (découverte des webcams, inventaire, plan). |
 | `auth/mediamtx.base.yml` | Partie fixe de la configuration de MediaMTX. |
 | `mediamtx/` | Images de MediaMTX et de la capture (`Dockerfile` à étapes : la capture a en plus `alsa-utils`) : `entrypoint.sh`, `capture.sh` (superviseur), `capture-one.sh` (une webcam), `speaker-one.sh` (un haut-parleur). |
-| `verify.sh`, `verify/` | La preuve rejouable : apps fictives, sources synthétiques, faux matériel (`fakehw.py`, `compose.test.yml`, `asound.test.conf`), mesure de latence du haut-parleur (`speakerprobe.py`). |
+| `verify.sh`, `verify/` | La preuve rejouable : apps fictives, sources synthétiques, faux matériel (`fakehw.py`, `compose.test.yml`, `asound.test.conf` ; faux mixeur `fakeamixer.sh` + `fakemixer.py` d'après le relevé réel `pch.contents.txt`), mesure de latence du haut-parleur (`speakerprobe.py`). |
 
 ## Qui décide quoi
 
@@ -107,17 +107,34 @@ Le relais au hook porte la clé de l'app **deux fois** : en query (`?key=`, comm
     ```json
     "devices": {"…": "…",
       "speakers": {"hp-jack": {"model": "Haut-parleur (prise jack)", "pcm": "plughw:CARD=PCH,DEV=0",
-                               "mixer": {"card": "PCH", "control": "Master", "volume": 80}}}}
+                               "mixer": {"card": "PCH", "control": "Master", "volume": 80},
+                               "jack": "Line Out Jack", "chain": ["Master", "Line Out"],
+                               "auto_mute_by": ["Front Headphone Jack"], "min_volume_pct": 20}}}
     ```
     - identifiant `^[a-z][a-z0-9-]{1,40}$`, jamais `usb-…` ni `webcam…` ; chemin `speaker/<id>` (calculé, jamais déclaré dans `paths`) ;
     - `pcm` : la sortie ALSA (`[A-Za-z0-9_:=,.-]`, sans espace). Nommer la carte par son **id** (`CARD=PCH`, `/proc/asound/cards`) plutôt que par son numéro : l'ordre des cartes (carte mère, HDMI de la carte graphique) peut changer au démarrage de l'hôte. `plughw` convertit format, fréquence et canaux ;
     - `mixer` : `null` (le mixeur n'est pas touché) ou `{"card", "control" (défaut `Master`), "volume" (0 à 100, défaut 80)}` ;
+    - **état de la sortie** (contrat haut-parleur v2, `output` de `API.md` §1.5), clés **facultatives**, toutes LUES sur la carte de `mixer` (obligatoire dès que l'une est présente), jamais réglées :
+      - `jack` : nom du contrôle de prise (iface `CARD`, lecture seule) de la sortie utilisée ; sur la carte du lab, `Line Out Jack` = prise arrière verte ;
+      - `chain` : contrôles de volume traversés, dans l'ordre (4 au plus) ; pour chacun, `<nom> Playback Volume` et/ou `<nom> Playback Switch` sont lus ;
+      - `auto_mute_by` : prises qui coupent celle-ci quand `Auto-Mute Mode` ≠ `Disabled` (6 au plus, jamais `jack` lui-même) ;
+      - `min_volume_pct` : seuil d'`audible`, 0 à 100, défaut 20 ;
+      - noms : `[A-Za-z0-9 _+.-]`, 44 caractères au plus (ils ne passent jamais dans une commande : la lecture est un `amixer contents` complet, analysé par `lab-media-auth`). Absents : `plugged`/`volume_pct`/`muted` nuls, donc `audible: false` — un haut-parleur mal déclaré n'est jamais annoncé audible. Les noms se relèvent avec `docker exec lab-media-capture amixer -c <carte> contents` (lecture seule) ; `Speaker Phantom Jack` (toujours `on`) est sans signification ;
+      - ⚠ un `lab-media-auth` antérieur à la v2 **refuse** ces clés (registre invalide : plus rien ne s'authentifie) : déployer l'image d'abord, le registre ensuite ;
     - huit au plus.
   - **Mixeur** : au démarrage du lecteur (et après chaque erreur de sortie), `amixer -c <card> sset <control> <volume>% unmute`. Rien d'autre : ni les entrées (micros), ni `Auto-Mute Mode`, ni les autres sorties. Sur la carte du lab (ALC662), `Master` est à 0 % et coupé par défaut, `Headphone`/`Line Out`/`Speaker` à 100 % : sans ce réglage, rien n'est audible. Avec `Auto-Mute Mode` actif, brancher un casque en façade coupe la prise arrière.
   - **Lecteur** (`speaker-one.sh`, un par haut-parleur, supervisé par `capture.sh` comme les webcams) : `ffmpeg` lit `speaker/<id>` en RTSP (identifiants de la source `capture` : il est le seul lecteur permis), décode en PCM 48 kHz stéréo sans tampon (`-fflags nobuffer -flush_packets 1`), et `aplay` joue sur `pcm` avec un tampon ALSA borné (`MEDIA_SPEAKER_BUFFER_MS`, 160 ms par défaut ; lecture lancée à la moitié). Latence publieur → sortie ALSA mesurée par `verify.sh` (HP28) : 218 à 290 ms sur deux exécutions (médianes 226 et 260 ms, encodage Opus et WHIP compris) ; s'y ajoutent le tampon de la carte (lecture lancée à 80 ms, 160 ms au plus) et le trajet réseau du navigateur.
   - **Quand se connecte-t-il ?** Jamais en continu : `lab-media-auth` écrit `/state/talk` (`<id> <génération> <prêt>`). Une publication WHIP autorisée change la génération : le lecteur tente sa connexion toutes les 0,3 s pendant 15 s au plus. Pendant une parole, `lab-media-auth` suit l'état « prêt » de MediaMTX (toutes les 2 s) ; hors de ces moments, il n'interroge pas MediaMTX et le lecteur n'appelle pas le hook. La carte son n'est ouverte qu'au premier échantillon reçu.
-  - **État** (`API.md` §1.5) : le lecteur écrit `idle`, `error mixer` ou `error output` dans le volume `speakers` (`/speakers/<id>`), toutes les 2 s ; `lab-media-auth` le lit. Statut de plus de 10 s : `offline` (capture absente). Un échec ALSA (carte absente, contrôle inconnu, sortie occupée) passe à `error` et fait réessayer toutes les 5 s, avec à chaque essai 0,1 s de silence envoyé à la sortie pour l'éprouver : jamais d'arrêt de la capture vidéo (contrôle HP30).
+  - **État** (`API.md` §1.5) : le lecteur écrit `idle`, `error mixer` ou `error output` dans le volume `speakers` (`/speakers/<id>`), toutes les 2 s ; `lab-media-auth` le lit. Au même battement (sous-shell à part, donc aussi pendant une parole), s'il a un `mixer`, il recopie `timeout 2 amixer -c <card> contents` (lecture seule, ~20 ms, ~5 ko) dans `/speakers/<id>.mixer` (`error` si amixer échoue), gardé à l'arrêt comme dernière valeur connue ; `lab-media-auth` en tire `output` (prise, volume effectif, coupure, `audible`). Une erreur de lecture ne change pas l'état. Statut de plus de 10 s : `offline` (capture absente). Un échec ALSA (carte absente, contrôle inconnu, sortie occupée) passe à `error` et fait réessayer toutes les 5 s, avec à chaque essai 0,1 s de silence envoyé à la sortie pour l'éprouver : jamais d'arrêt de la capture vidéo (contrôle HP30).
   - Jamais enregistré (`record: no` forcé dans `mediamtx.yml`, quel que soit le registre ; relecture → `404`).
+  - **Boucle imposée** (contrat haut-parleur v3, `API.md` §1.6) — la seule exception à « rien n'est enregistré », pour ce seul usage :
+    - **Stockage** : `PUT /v1/speakers/<id>/loop` ⇒ `lab-media-auth` écrit le message **tel quel** (format d'origine : WebM/Opus, Ogg, MP4/AAC ; aucun transcodage, l'image d'auth n'a pas ffmpeg) dans le volume dédié **`loops`** (`lab-media_loops`, monté en écriture par `lab-media-auth`, en lecture par la capture, par personne d'autre — MediaMTX non plus), **un fichier par haut-parleur** (`/loops/<id>`, plus `<id>.tmp` le temps de la réception), mode 0640. Il est effacé dès que la boucle n'est plus active (`DELETE` : tout de suite ; fin ou erreur : au plus tard au passage suivant de la découverte, 2 s) ; au démarrage, `lab-media-auth` efface tout fichier du volume qui n'est pas celui d'une boucle active. **Aucune route ne le relit**, aucun chemin MediaMTX ne le sert, rien sous `/recordings`.
+    - **Hors sauvegarde nocturne** : `scripts/backup.sh` sauvegarde une liste **explicite** de volumes (`VOLUMES=…`) où `lab-media_loops` n'est pas, et ne doit pas entrer.
+    - **Plan** : `/state/loops` (volume `state`), une ligne par boucle active : `<id> <génération> <répétitions|-> <webm|ogg|mp4> <début epoch>` — aucune donnée du message. C'est ce qui fait survivre une boucle à un redémarrage de `lab-media-auth` (relu au démarrage, avec le message).
+    - **Lecteur** (`speaker-one.sh`, le même qui joue la parole, seul ouvreur de la carte) : à chaque nouvelle génération, mesure le message — `ffprobe` (une piste audio), puis décodage complet compté (borné à 121 s de signal, 30 s de calcul) : illisible ⇒ `error`, plus de 120,5 s ⇒ `error`. ffmpeg n'accepte que le démultiplexeur du type déclaré (`matroska`, `ogg`, `mov`), les décodeurs `opus`, `vorbis`, `aac` et le protocole `file` : le message vient d'Internet et ce conteneur a le matériel. Puis il le joue en boucle sur la **même sortie** : `ffmpeg -re` (décodage au rythme réel) → fifo → `aplay`, mêmes réglages de tampon que la parole ; **1 s de silence** entre deux lectures (`MEDIA_SPEAKER_LOOP_PAUSE_MS`, 0 à 10 000, par pas de 100). Le message n'est jamais recopié ailleurs, même décodé (le PCM de la mesure n'est que compté).
+    - **Parole prioritaire** : pendant la lecture et le silence, `/state/talk` et `/state/loops` sont relus toutes les 0,1 s (lectures sans processus). Une génération de parole plus récente (ou « prêt ») tue ffmpeg et `aplay` **et les attend** avant d'ouvrir la parole : la boucle se tait avant que la parole commence (mesuré par `verify.sh`, LP16 : voir `API.md` §6). La lecture interrompue n'est pas comptée ; la boucle reprend **au début** quand la parole est finie. Pendant la mesure du message (une fois par boucle, ≤ 1 s pour 2 min de message), une parole attend la fin de la mesure.
+    - **Progression** : le lecteur écrit `/speakers/<id>.loop` (`<génération> <état> <lectures complètes> <durée|-> <erreur|->`) ; `lab-media-auth` la recopie dans `loop` et efface le message à la fin. Capture redémarrée : le lecteur relit le plan, reprend le compteur de la même génération dans ce fichier et rejoue depuis le début.
+    - Le mixeur n'est pas plus touché qu'en v2 (U2, HP41).
 - **Publiée par une app** : RTSP vers `lab-media:8554`, identifiants de publication de l'app.
 - **Publiée en WHIP, décidée par l'app** (`"whip": true`, chantier ecran) : un client extérieur (navigateur, téléphone) publie sur un chemin déclaré ; le hook de l'app autorise ou refuse chaque ouverture. L'app peut expulser ce publieur par l'API de contrôle (`API.md` §1.2) : c'est elle qui l'a laissé entrer.
 - **Tirée** : `source_env` au registre.
@@ -137,9 +154,9 @@ Les deux conteneurs sont séparés. MediaMTX ne dépend de `lab-media-auth` qu'a
 |---|---|---|
 | App autorité arrêtée, ou hook en `500`, ou hook suspendu | Publication, enregistrement, lecteurs déjà ouverts, les autres apps | Toute **nouvelle** lecture des flux de cette app (refus en 3 s au plus) |
 | `lab-media-auth` arrêté | Publications en cours, enregistrement, lecteurs WebRTC déjà ouverts (octets toujours émis) | Toute nouvelle lecture, toute nouvelle publication (ffmpeg ne peut pas se reconnecter), l'API de contrôle : ni état, ni **expulsion** |
-| `lab-media-auth` redémarré | Tout ce qui précède ; MediaMTX ne redémarre pas | Rien de plus ; la lecture reprend dès son retour |
+| `lab-media-auth` redémarré | Tout ce qui précède ; MediaMTX ne redémarre pas ; une boucle imposée continue de jouer et est retrouvée à son retour (prouvé LP19) | Rien de plus ; la lecture reprend dès son retour |
 | `lab-media-auth` arrêté ou recréé (webcams) | La capture des webcams du plan (le plan est sur disque ; même ffmpeg, prouvé X8, G4), l'inventaire et les réglages d'enregistrement (volume `state`, prouvé M30) | La découverte : un branchement n'est vu, et l'API `/v1/devices` ne répond, qu'à son retour. Une webcam débranchée pendant l'arrêt perd son flux (ffmpeg échoue, le travailleur attend son retour sur le port) |
-| `lab-media-capture` arrêté | Inventaire, découverte, API | Toute publication de webcam ; après 20 s, les webcams branchées passent en `error`. Les haut-parleurs passent `offline` en 10 s ; une parole publiée n'est plus jouée |
+| `lab-media-capture` arrêté | Inventaire, découverte, API ; les boucles actives restent au plan avec leur message | Toute publication de webcam ; après 20 s, les webcams branchées passent en `error`. Les haut-parleurs passent `offline` en 10 s ; une parole publiée n'est plus jouée ; la boucle se tait (elle reprend au début, compteur gardé, au retour de la capture — prouvé LP20, LP21) |
 | MediaMTX redémarré | — | Toutes les sessions. Les publications reviennent d'elles-mêmes (`capture.sh` boucle ; une app qui publie doit faire de même) |
 
 Conséquence : pendant un arrêt de `lab-media-auth`, une révocation de droit ne peut pas couper un lecteur déjà ouvert. Garder cet arrêt court (un redémarrage prend quelques secondes).
@@ -149,7 +166,7 @@ Conséquence : pendant un arrêt de `lab-media-auth`, une révocation de droit n
 - `lab-media` : `internal`, `dev-net`, `sso-net`. Seul port publié sur l'hôte : ICE 8189, UDP et TCP.
 - L'API (9997) et la relecture (9996) de MediaMTX n'écoutent que sur l'adresse du réseau `internal` : depuis `dev-net` et `sso-net`, la connexion est refusée.
 - `lab-media-auth` : `internal` (hook, port 9000, lié à cette seule adresse) et `dev-net` (API de contrôle, port 9100). Il n'est pas sur `sso-net` et ne porte aucun label Caddy.
-- `lab-media-capture` : `internal` seulement. Il est le seul à ouvrir une carte son (micros des webcams en entrée, haut-parleurs en sortie).
+- `lab-media-capture` : `internal` seulement. Il est le seul à ouvrir une carte son (micros des webcams en entrée, haut-parleurs en sortie : parole et boucles imposées).
 
 ## Journaux
 

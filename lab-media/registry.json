@@ -14,6 +14,12 @@
         "ecran"
       ],
       "read_hook_env": true
+    },
+    "voix": {
+      "prefixes": [
+        "voix"
+      ],
+      "read_hook_env": true
     }
   },
   "sources": {
@@ -50,12 +56,24 @@
           "card": "PCH",
           "control": "Master",
           "volume": 80
-        }
+        },
+        "jack": "Line Out Jack",
+        "chain": [
+          "Master",
+          "Line Out"
+        ],
+        "auto_mute_by": [
+          "Front Headphone Jack"
+        ],
+        "min_volume_pct": 20
       }
     }
   },
   "paths": {
     "ecran/a": {
+      "whip": true
+    },
+    "voix/a": {
       "whip": true
     }
   }

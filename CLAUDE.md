@@ -1504,6 +1504,23 @@ conteneurs `lab-media` (MediaMTX), `lab-media-auth` (mini-service d'authentifica
   `lab-media-capture`. Côté peripheriques : droit « Parler » (`Grant.speaker`), bouton sur Direct,
   coupure et révocation expulsent les publieurs ; le pont rend `speakers`. Avec `Auto-Mute Mode`,
   un casque en façade coupe la prise arrière.
+  **État de la sortie, affiché seulement** (2026-11-26, contrat v2 §9) : le lecteur relit le
+  mixeur toutes les 2 s (`amixer contents`, lecture seule) ; l'inventaire, peripheriques et le pont
+  rendent `output` (prise branchée, volume effectif, coupure, `audible` ; seuil `min_volume_pct` au
+  registre). « Parler » est grisé si non audible, côté interface seulement : le hook ne lit pas
+  `output`. **`connected` ne dit pas qu'un haut-parleur est branché.** Aucun réglage n'est exposé.
+  `verify.sh` : les contrôles WHIP réels (HP12–28, WP7–13) échouent par délai sur un hôte chargé
+  (charge > ~5) ; les relancer au calme avant de conclure.
+  **Écoute en boucle imposée** (2026-11-27, contrat v3/v3.1 §10) : un message enregistré dans le
+  navigateur est rejoué en boucle par le lecteur du haut-parleur (pas de WHIP), avec un compteur
+  de lectures. Routes : lab-media `PUT/DELETE /v1/speakers/<id>/loop`, pont
+  `/api/bridge/model-speakers/<id>/loop/`, page Direct `/api/devices/<slug>/loop/`, relais
+  google-agenda `/api/cameras/<modèle>/speakers/<id>/loop/`. La parole en direct est prioritaire
+  (la boucle se suspend en moins de 0,5 s, puis reprend au début du message). Le message est dans
+  le volume `lab-media_loops`, **hors sauvegarde**, et il est effacé dès que la boucle s'arrête. **La coupure
+  générale arrête les boucles de la page Direct** et y bloque l'imposition (`403 cutoff`) ; les
+  boucles imposées depuis google-agenda (pont) y échappent, comme sa parole. Retirer le droit « Parler » arrête la
+  boucle imposée par la personne concernée. `verify.sh` : 234 contrôles (LP0–LP26 pour la boucle).
 - **Gain automatique des webcams** (2026-11-06, `MEDIA_CAPTURE_AUTOGAIN=1` dans `lab-media/.env`) :
   leur gain matériel était à 0, l'exposition automatique seule laissait l'image sombre. La capture
   mesure la luminosité (une image / 2 s) et règle `gain` (`v4l2-ctl`, ajouté à l'image) vers une

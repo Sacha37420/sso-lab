@@ -1,4 +1,4 @@
-# lab-media — API des apps (contrat `chantiers/lab-media`, I3 ; chantier `webcams`, I1 et I2 ; chantier `haut-parleur`, I1 à I3 ; chantier `ecran`, I1)
+# lab-media — API des apps (contrat `chantiers/lab-media`, I3 ; chantier `webcams`, I1 et I2 ; chantier `haut-parleur`, I1 à I3 et I6 ; chantier `ecran`, I1)
 
 Ce document fait foi pour tout ce qu'une app échange avec `lab-media`. Il est écrit à partir de
 ce que le code rend (`auth/labmediaauth/server.py`) ; chaque forme de réponse ci-dessous est
@@ -8,7 +8,7 @@ Une app a quatre points de contact avec la brique, et seulement ceux-là :
 
 | # | Quoi | Où | Authentifié par |
 |---|---|---|---|
-| 1 | **API de contrôle** (état, sessions, expulsion, relecture, webcams, haut-parleurs) | `http://lab-media-auth:9100` — `dev-net` seulement | identifiants de contrôle de l'app (HTTP Basic) |
+| 1 | **API de contrôle** (état, sessions, expulsion, relecture, webcams, haut-parleurs, boucle imposée) | `http://lab-media-auth:9100` — `dev-net` seulement | identifiants de contrôle de l'app (HTTP Basic) |
 | 2 | **Hook de l'app** : `lab-media` l'appelle à chaque demande de lecture, et à chaque demande de publication WHIP sur un haut-parleur ou un chemin `"whip": true` | URL de l'app, déclarée au registre (`read_hook`) ou dans `lab-media/.env` (`read_hook_env`) | clé de hook de l'app, en query (`?key=`) **et** en en-tête (`X-Lab-Media-Key`) |
 | 3 | **Navigateur ou client WebRTC** : lecture, parole sur un haut-parleur, publication sur un chemin `"whip": true` | `https://<DOMAIN>/lab-media-webrtc/<chemin>/whep`, `/lab-media-hls/<chemin>/index.m3u8` ; `…/lab-media-webrtc/speaker/<id>/whip` ; `…/lab-media-webrtc/<chemin whip>/whip` | ce que le hook de l'app accepte (un jeton `Bearer`) |
 | 4 | **RTSP** (publier un flux, ou le lire depuis un backend) | `rtsp://lab-media:8554/<chemin>` — `dev-net` | publication : identifiants de publication de l'app ; lecture : le hook de l'app |
@@ -36,7 +36,10 @@ pas (`404`), sans distinction possible.
   `not_found` (404, route inconnue), `bad_request` (400), `bad_protocol` (400),
   `not_a_reader` (409), `legacy` (409), `connected` (409), `not_recordable` (409),
   `not_forgettable` (409),
-  `media_unavailable` (502 : MediaMTX injoignable ou réponse inattendue).
+  `media_unavailable` (502 : MediaMTX injoignable ou réponse inattendue) ; boucle (§1.6) :
+  `bad_repetitions`, `empty_body`, `incomplete_body` (400), `length_required` (411),
+  `loop_busy` (409), `too_large` (413), `unsupported_media` (415),
+  `loop_storage_unavailable` (503).
 - `GET /healthz` → `200 {"status": "ok"}`, sans authentification (sonde de vie du conteneur ;
   ne dit rien de MediaMTX).
 - Coût mesuré : 16 à 20 ms par appel (médiane, 30 appels par route).
@@ -211,7 +214,7 @@ MediaMTX les purge. `409 connected` s'il est branché ; `404 unknown_device` sin
 `webcam-ancienne` peut être oubliée. Rebranché plus tard, un périphérique oublié revient comme
 neuf (même identifiant, nouveau `first_seen`, enregistrement coupé).
 
-### 1.5 Haut-parleurs (chantier haut-parleur, I1)
+### 1.5 Haut-parleurs (chantier haut-parleur, I1 ; état de la sortie : I1 v2, 2026-11-26 ; boucle : I1 v3, 2026-11-27)
 
 Un haut-parleur est **déclaré** au registre (`devices.speakers`, voir `README.md`), pas découvert :
 une prise jack n'a pas d'identité USB. Il appartient à la même app que les webcams (le préfixe
@@ -226,8 +229,13 @@ réelle de `verify.sh` (faux matériel ALSA) :
  "vendor_id": "", "product_id": "", "serial": "", "usb_port": "",
  "has_audio": false, "connected": true, "state": "idle", "record": false,
  "first_seen": "2026-11-05T09:52:01+00:00", "last_seen": "2026-11-05T09:58:48+00:00",
- "paths": {"av": null, "video": null, "audio": null, "talk": "speaker/hp-test"}}
+ "paths": {"av": null, "video": null, "audio": null, "talk": "speaker/hp-test"},
+ "output": {"plugged": true, "volume_pct": 80, "muted": false, "auto_muted_by": null,
+            "audible": true, "min_volume_pct": 20, "checked_at": "2026-11-26T19:46:48+00:00"},
+ "loop": null}
 ```
+(`output` ci-dessus : celui de `hp-sonde`, faux mixeur de `verify.sh` ; `hp-test`, sans mixeur
+déclaré, rend tous les champs nuls et `audible: false`.)
 
 | Champ | Sens pour un haut-parleur |
 |---|---|
@@ -242,6 +250,40 @@ réelle de `verify.sh` (faux matériel ALSA) :
 | `first_seen` | première fois que `lab-media-auth` l'a vu déclaré (gardé dans l'inventaire) |
 | `last_seen` | l'instant présent ; en `offline`, le dernier statut écrit par le lecteur |
 | `paths.talk` | le chemin où **publier** la parole (WHIP, §3). `av`, `video`, `audio` : `null` |
+| `output` | **état réel de la sortie** (v2), toujours présent sur un haut-parleur (jamais sur une webcam) : voir ci-dessous. **Affichage seul** : aucune route ne le règle |
+| `loop` | **boucle imposée** (v3) : l'objet `loop` du §1.6, ou `null` si aucune boucle n'a été posée sur ce haut-parleur depuis le dernier démarrage de `lab-media-auth`. Toujours présent sur un haut-parleur, jamais sur une webcam |
+
+#### `output` — prise, volume, coupure (I1 v2)
+
+Lu par le lecteur de la capture (seul processus ayant la carte) **en lecture seule** : un
+`amixer -c <mixer.card> contents` toutes les 2 s (aussi pendant une parole), recopié brut dans
+`/speakers/<id>.mixer` ; `lab-media-auth` l'analyse. Le seul à écrire sur le mixeur reste le
+réglage du démarrage du lecteur (`README.md`, « Mixeur »). Ce qu'il faut lire est déclaré au
+registre (`jack`, `chain`, `auto_mute_by`, `min_volume_pct` : `README.md`).
+
+| Champ | Sens |
+|---|---|
+| `plugged` | valeur du contrôle de prise `jack` (iface `CARD`, booléen) ; `null` si non déclaré ou illisible |
+| `volume_pct` | volume **effectif**, entier : le plus faible des contrôles de `chain` (`<nom> Playback Volume`), chacun ramené à son intervalle min–max, le plus faible canal pour un contrôle stéréo, arrondi. Ex. `Master` 70/87 et `Line Out` 87/87 ⇒ `80`. `null` si un élément de la chaîne n'a ni volume ni switch, ou si une valeur est illisible |
+| `muted` | vrai si un canal d'un switch de la chaîne (`<nom> Playback Switch`) est `off` ; `null` si la chaîne est illisible, **ou** si l'auto-mute ne peut pas être établi (valeur de `Auto-Mute Mode` illisible, prise de `auto_mute_by` illisible alors que le mode est actif) |
+| `auto_muted_by` | nom de la première prise de `auto_mute_by` à `on` **alors que** `Auto-Mute Mode` existe et vaut autre chose que `Disabled` ; `null` sinon (carte sans `Auto-Mute Mode` : jamais de coupure automatique) |
+| `audible` | `plugged == true` **et** `muted == false` **et** `auto_muted_by == null` **et** `volume_pct >= min_volume_pct` **et** `state` ∈ {`idle`, `talking`} **et** lecture de moins de 10 s. Toute valeur `null` ⇒ `false` (échec fermé) |
+| `min_volume_pct` | seuil déclaré au registre (défaut 20) — le seul endroit où il vit : peripheriques et google-agenda ne recalculent rien |
+| `checked_at` | date (RFC 3339) de la dernière lecture du mixeur, réussie ou non ; `null` si jamais lue (pas de `mixer` au registre, ou lecteur antérieur à la v2) |
+
+- **Erreur de lecture du mixeur** (carte absente, `amixer` en échec, contrôle absent) : les champs
+  concernés passent à `null`, donc `audible: false` ; `state` **ne change pas** (le lecteur peut jouer).
+- **`offline`** (capture arrêtée) : `output` = dernière lecture connue, `checked_at` ancien, `audible: false`.
+- Lecture de plus de 10 s alors que le lecteur vit (lecture bloquée) : valeurs gardées, `audible: false`.
+- **Lecteur antérieur** (statut sans fichier `.mixer`) : tout `null`, `audible: false`.
+- Le hook n'utilise pas `audible` (contrat v2, §9.8) : c'est aux interfaces de désactiver « Parler ».
+- Sur la carte du lab (ALC662), `Auto-Mute Mode` vaut `Line Out+Speaker` : un casque en façade
+  coupe la prise arrière. La règle du contrat (« ≠ `Disabled` ») est volontairement prudente : en
+  mode `Speaker Only`, un casque ne couperait pas la prise arrière, mais `hp-jack` serait annoncé
+  `auto_muted_by` (non audible à tort, jamais audible à tort).
+
+Relevé réel du 2026-11-26 (`hp-jack`, rien dans la prise arrière, casque en façade) :
+`{"plugged": false, "volume_pct": 80, "muted": false, "auto_muted_by": "Front Headphone Jack", "audible": false, …}`.
 
 | Route | Réponse pour un haut-parleur |
 |---|---|
@@ -263,6 +305,80 @@ Exemple réel de session de parole (`GET /v1/sessions?path=speaker/hp-test`) :
 Les routes 1.1 à 1.3 acceptent les chemins de `paths` tels quels (`/v1/paths/webcam/<id>/av`,
 `/v1/sessions?path=…`, `/v1/recordings?path=…`). Un chemin `audio` absent (`null`) n'existe pas :
 `404 unknown_path`.
+
+### 1.6 Boucle imposée sur un haut-parleur (chantier haut-parleur, I6 ; contrat v3, 2026-11-27)
+
+Un message enregistré (par le navigateur de la personne qui l'impose) est rejoué en boucle sur un
+haut-parleur, et son compteur se suit dans `loop` (§1.5). Mêmes identifiants et même
+cloisonnement que §1.5 : seule l'app du préfixe `speaker` ; toute autre app, une webcam ou un
+inconnu → `404 unknown_device`. **Écriture seule** : aucune route ne relit le message.
+
+```
+PUT    /v1/speakers/<id>/loop?repetitions=<1..1000>      (absent ou vide = sans fin)
+       Content-Type: audio/webm | audio/ogg | audio/mp4   (paramètres admis : audio/webm;codecs=opus)
+       Content-Length: <taille>                            corps : le message, 5 Mio au plus
+DELETE /v1/speakers/<id>/loop
+```
+
+| Réponse | Cas |
+|---|---|
+| `201` + objet `loop` | boucle acceptée, `state: "pending"` jusqu'à sa prise en charge par le lecteur |
+| `400 bad_repetitions` | `repetitions` hors de 1..1000, ou pas un entier en chiffres ASCII (`0`, `1001`, `+3`, `abc`) |
+| `400 empty_body` · `400 incomplete_body` | corps vide · plus court que `Content-Length` |
+| `411 length_required` | pas de `Content-Length` (pas d'envoi par morceaux) |
+| `413 too_large` | plus de 5 Mio (5 242 880 octets) — refusé sur `Content-Length`, avant réception |
+| `415 unsupported_media` | type absent ou autre que les trois admis, **ou** contenu qui ne correspond pas au type déclaré (premiers octets : EBML pour WebM, `OggS`, boîte `ftyp` pour MP4) |
+| `409 loop_busy` | une boucle est déjà active (`pending`, `playing`, `suspended`) ou en cours d'envoi sur ce haut-parleur : l'arrêter d'abord |
+| `404 unknown_device` | pas un haut-parleur de l'app |
+| `503 loop_storage_unavailable` | volume des boucles inutilisable (voir le journal de `lab-media-auth`) |
+| `204` (DELETE) | boucle arrêtée (`stopped`) et message effacé ; `204` aussi s'il n'y avait rien (idempotent) |
+
+Ordre des contrôles : identifiants (401), haut-parleur (404), `repetitions` (400), type (415),
+taille (411, 413, 400), occupation (409), puis réception et contrôle du contenu (400, 415). Une
+demande refusée avant réception voit sa réponse lue normalement par le client (le corps déjà
+envoyé est vidé, jusqu'à 8 Mio).
+
+Objet `loop` (réponse du `PUT`, et `loop` de `GET /v1/devices[/<id>]`) — réponses réelles de
+`verify.sh` (LP3, LP6, LP22) :
+
+```json
+{"active": true, "state": "pending", "play_count": 0, "repetitions": 2,
+ "started_at": "2026-11-27T00:57:31+00:00", "duration_s": null, "error_detail": null}
+{"active": true, "state": "playing", "play_count": 1, "repetitions": 2,
+ "started_at": "2026-11-27T00:57:31+00:00", "duration_s": 2.0, "error_detail": null}
+{"active": false, "state": "stopped", "play_count": 1, "repetitions": null,
+ "started_at": "2026-11-27T00:57:38+00:00", "duration_s": 20.0, "error_detail": null}
+```
+En erreur : `"state": "error", "active": false, "error_detail": "Message plus long que 120 s."` (LP11).
+
+| Champ | Sens |
+|---|---|
+| `state` | `pending` (pas encore pris en charge : mesure en cours, lecteur absent ou en erreur de sortie) · `playing` · `suspended` (une parole est en cours sur ce haut-parleur) · `finished` (`repetitions` atteint) · `stopped` (DELETE) · `error` |
+| `active` | vrai pour `pending`, `playing`, `suspended` |
+| `play_count` | lectures **complètes** jouées ; une lecture interrompue par une parole ne compte pas |
+| `repetitions` | `null` = sans fin |
+| `started_at` | instant du `PUT` accepté (RFC 3339) |
+| `duration_s` | durée du message, au dixième, mesurée par le lecteur (décodage complet) ; `null` tant que non mesurée |
+| `error_detail` | seulement en `error`, phrase sans secret : « Message illisible (format non reconnu, piste audio absente ou fichier abîmé). », « Message plus long que 120 s. », « Sortie ALSA en échec pendant la boucle : voir le journal de lab-media-capture. », « Message introuvable par le lecteur : voir le journal de lab-media-capture. » |
+
+- **Après `finished`, `stopped` ou `error`**, l'objet reste visible (inactif) jusqu'à la boucle
+  suivante, ou jusqu'au redémarrage de `lab-media-auth` (alors `null`). **Le message est effacé
+  dès que la boucle n'est plus active** : tout de suite pour un `DELETE`, au plus tard 2 s après
+  la fin ou l'erreur rendue par le lecteur.
+- **Parole prioritaire** : une publication WHIP autorisée sur le même haut-parleur (§3) tue la
+  lecture en cours **en moins de 0,5 s** (mesuré : voir §6, LP16), avant d'ouvrir la sortie pour la
+  parole ; `state: "suspended"` pendant la parole ; à sa fin, la boucle reprend **au début du
+  message** (sous 2 à 3 s, le temps que la fin de parole soit constatée). Une parole autorisée par
+  le hook mais qui n'arrive jamais tient la boucle en pause 15 s au plus (attente de la parole, §3).
+- **Silence entre deux lectures** : 1 s (`MEDIA_SPEAKER_LOOP_PAUSE_MS`, par pas de 0,1 s).
+- **Redémarrages** : `lab-media-auth` redémarré retrouve la boucle active (même `started_at`, le
+  compteur continue : le lecteur n'a pas cessé de jouer). Capture redémarrée : la boucle reprend
+  au début du message, le compteur est conservé.
+- La coupure globale de peripheriques n'est pas connue ici : `lab-media` n'arrête une boucle que
+  sur `DELETE`, `repetitions` atteint ou erreur.
+- Le message n'est **jamais** servi par MediaMTX (aucun chemin RTSP/WHEP/HLS), jamais sous
+  `/recordings`, jamais dans la sauvegarde : il vit dans le volume dédié `lab-media_loops`
+  (`README.md`, « Boucle imposée »).
 
 ---
 
@@ -453,6 +569,9 @@ parenthèses), sur MediaMTX 1.21.1, avec deux apps fictives et des sources synth
 | Jamais enregistré | prouvé (HP5, HP29) |
 | Le lecteur joue ce qui est publié ; latence publieur → sortie ALSA 218 à 290 ms (+ tampon de la carte, 80 à 160 ms) | prouvé sur faux matériel (HP27, HP28) |
 | Échec ALSA ⇒ `error`, sans redémarrage de la capture ni de la vidéo | prouvé (HP2, HP21, HP30) |
+| `output` (v2) : prise, volume effectif (minimum de la chaîne), switch, auto-mute par une autre prise, `Auto-Mute Mode` Disabled, contrôle illisible, amixer en échec (état reste `idle`), relevé réel de la carte PCH ; sans mixeur ou carte absente ⇒ tout nul | prouvé sur faux mixeur (HP31–HP40) ; tests unitaires (`test_output_rules`) |
+| `output` en `offline` : dernière valeur, `checked_at` ancien, `audible: false` | prouvé (HP42) |
+| Aucune écriture nouvelle sur le mixeur : seul `mixer()` du démarrage écrit | prouvé dans les sources (U2) et au faux mixeur (HP41 : une seule écriture, `sset Master 80% unmute`) |
 | **Chemin `"whip": true`** (chantier ecran) : connu de son app seule, `recorded: false`, relecture → 404 | prouvé (WP1) ; tests unitaires |
 | URL de hook lue dans `.env` (`read_hook_env`) : relais vers elle ; absente, vide, `CHANGE_ME`, avec query ou fragment, mauvais schéma, `read_hook` en même temps → refus de démarrer, URL jamais dans le message | prouvé (WP2, WP3) ; refus : tests unitaires `ReadHookEnvTests` |
 | WHIP sur un chemin whip relayé au hook de l'app seule (corps intact) ; 401 si le hook refuse, répond 500, pend (borné), est arrêté ; jeton d'une autre app refusé | prouvé (WP2–WP4) ; injoignable : tests unitaires |
@@ -461,4 +580,9 @@ parenthèses), sur MediaMTX 1.21.1, avec deux apps fictives et des sources synth
 | Publication WHIP vidéo réelle (H.264) acceptée ; lecture WHEP et RTSP relayée au hook ; second publieur refusé par MediaMTX, le premier continue | prouvé (WP7, WP8, WP10–WP12) |
 | Expulsion du publieur d'un chemin whip par son app → 204 (autre app → 404) ; jamais enregistré ; `mediamtx.yml` : `record: no`, `overridePublisher: no` | prouvé (WP13–WP15) |
 | Hook en `https://` : certificat vérifié (refus si non reconnu, rien n'est envoyé), accepté avec son autorité | tests unitaires `HttpsRelayTests` (serveur https local) ; vers l'adresse publique réelle : non prouvé |
+| **Boucle imposée** (I6, I1 v3) : `loop` null au départ ; contrôles de forme 400/413/415 ; autre app, webcam, inconnu → 404 ; `PUT` → 201 `pending` ; seconde boucle → 409 `loop_busy` ; aucune route ni chemin MediaMTX ne relit le message | prouvé (HP1, LP1–LP5) ; tests unitaires `test_loop.py` (dont 411, corps incomplet, 503, 5 Mio pile) |
+| Lecture par le lecteur : mesure (2,0 s ; 20,0 s), compteur, `repetitions` atteint ⇒ `finished` ; WebM/Opus et MP4/AAC ; 125 s ⇒ `error` ; illisible ⇒ `error` ; `DELETE` ⇒ `stopped` (idempotent) ; message effacé à chaque fois | prouvé sur faux matériel (LP6–LP12) |
+| **Parole pendant la boucle** : `suspended` ; le son de la boucle s'arrête 22 ms après l'autorisation de la parole (limite 500 ms) ; la parole (300 Hz, 9,5 s) n'est jouée qu'après (sortie rouverte 1,26 s plus tard) ; reprise au début du message 1,2 s après la fin de parole ; lecture interrompue non comptée | prouvé sur faux matériel (LP13–LP18) |
+| Survie : `lab-media-auth` redémarré (boucle retrouvée, compteur continu) ; capture redémarrée (reprise au début, compteur gardé, webcam republiée) | prouvé (LP19–LP21, LP26) |
+| Volume `loops` : auth en écriture, capture en lecture, MediaMTX non ; rien sous `/recordings` ; absent de la sauvegarde nocturne | prouvé (LP23–LP25) |
 | **Son audible sur la vraie carte (ALC662), réglage réel du mixeur, WHIP depuis un vrai navigateur** | **non prouvé** : essai avec le propriétaire (aucun son ne devait sortir pendant les essais du secteur) |
