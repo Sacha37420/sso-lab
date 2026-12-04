@@ -4,7 +4,10 @@
 // et rend une ligne `RESULTAT {json}` ; verify.sh juge.
 //
 //   node chat_client.js ouvre <agent>      ouvre une conversation, rend l'état vu par la page
-//   node chat_client.js conversation       déroule tout le scénario avec le faux agent
+//                                          (`ouvre claude` : rend le refus `agent_inconnu`)
+//   node chat_client.js conversation       déroule tout le scénario avec le faux agent, sous
+//                                          Vibe (seul assistant de l'écran de conversation depuis le
+//                                          contrat « claude-code-app-builder » v3)
 //
 // CHAT_URL (défaut http://127.0.0.1:8090) : adresse du service.
 'use strict';
@@ -67,7 +70,7 @@ async function conversation() {
   const R = {};
   R.activite_avant = await activite();                             // personne ne s'est encore connecté
   let p = new Page(); await p.connecte();
-  p.envoie({ type: 'open', agent: 'claude', sessionId: null });
+  p.envoie({ type: 'open', agent: 'vibe', sessionId: null });
   R.ouverte = await p.attend(() => p.session);
   const premiere = p.session.sessionId;
   R.mode_initial = p.session.mode;
@@ -127,7 +130,7 @@ async function conversation() {
   // tour en cours mais plus personne : la valeur s'arrête à l'instant de la coupure et n'avance plus
   R.activite_sans_client = c1 === c2 && c1 >= tCoupe - 1000 && c1 <= tCoupe + 500;
   p = new Page(); await p.connecte();
-  p.envoie({ type: 'open', agent: 'claude', sessionId: premiere });
+  p.envoie({ type: 'open', agent: 'vibe', sessionId: premiere });
   await p.attend(() => p.session);
   R.reconnexion = { meme: p.session.sessionId === premiere, en_cours: p.session.running, rejoue: p.session.items.length, texte_garde: p.dernier('text').text.includes('morceau 4') };
   await p.finTour();
@@ -138,7 +141,7 @@ async function conversation() {
   await p.attend(() => (p.dernier('perm') || {}).state === 'pending');
   await p.coupe(); await dort(1500);
   p = new Page(); await p.connecte();
-  p.envoie({ type: 'open', agent: 'claude', sessionId: premiere });
+  p.envoie({ type: 'open', agent: 'vibe', sessionId: premiere });
   await p.attend(() => p.session);
   const pp = p.dernier('perm');
   R.perm_survit = { etat: pp.state, en_cours: p.session.running, options: pp.options.length };
@@ -177,12 +180,20 @@ async function conversation() {
   await p.attend(() => p.session && p.session.sessionId !== premiere);
   R.reprise.inconnue_donne_neuve = p.session.items.length === 0;
 
-  // 11. bascule vers l'autre assistant
-  p.envoie({ type: 'open', agent: 'vibe', sessionId: null });
-  await p.attend(() => p.session && p.session.agent === 'vibe');
-  R.bascule = { agent: p.agent.agent, label: p.agent.label, mode: p.session.mode.current };
+  // 11. Claude n'est plus proposé ici : un `open` claude est refusé, la conversation Vibe reste intacte
+  p.prompt('outil'); await p.finTour();                           // une conversation non vide
+  const vibeAvant = p.session.sessionId, itemsAvant = p.items.size, nErr = p.erreurs.length;
+  p.envoie({ type: 'open', agent: 'claude', sessionId: null });
+  await p.attend(() => p.erreurs.length > nErr, 15000);
+  await dort(1000);          // un éventuel message `agent`/`session` parasite aurait le temps d'arriver
+  const e = p.erreurs[nErr] || {};
+  R.claude_refuse = { what: e.what, code: e.code, message: e.message, erreurs: p.erreurs.length - nErr,
+    meme: p.session.sessionId === vibeAvant, agent: p.agent.agent, mode: p.session.mode.current,
+    items_gardes: itemsAvant > 0 && p.items.size === itemsAvant };
   p.prompt('bonjour'); await p.finTour();
-  R.bascule.texte = p.dernier('text').text;
+  R.claude_refuse.fin = (p.dernier('end') || {}).stopReason;
+  R.claude_refuse.texte = (p.dernier('text') || {}).text;
+  R.claude_refuse.meme = R.claude_refuse.meme && p.session.sessionId === vibeAvant;
   p.ws.close();
   return R;
 }

@@ -31,12 +31,16 @@ ARG GH_SHA256=7e54a307f90afdc59796c325ec0c49fb09e6c18537727207a8ac7513584ea5b0
 ARG CLAUDE_CODE_VERSION=2.1.296
 ARG MISTRAL_VIBE_VERSION=2.26.1
 ARG EXT_PYTHON_VERSION=2026.4.0
-# Service de conversation (chat/) : versions exactes dans chat/package.json et verrou
-# chat/package-lock.json (sommes d'intégrité de chaque paquet). Les deux ARG ci-dessous
-# les RÉPÈTENT pour que ce fichier reste la liste des versions : le build échoue s'ils
-# divergent du verrou.
-ARG CLAUDE_AGENT_ACP_VERSION=0.81.2
+# Service de conversation (chat/) : version exacte dans chat/package.json et verrou
+# chat/package-lock.json (somme d'intégrité). L'ARG ci-dessous la RÉPÈTE pour que ce fichier
+# reste la liste des versions : le build échoue s'il diverge du verrou.
 ARG WS_VERSION=8.21.3
+# Extension officielle d'Anthropic pour VS Code (contrat « claude-code-app-builder » v3, I2) :
+# paquet linux-x64 d'Open VSX, publié le 2026-10-09 (même version que le CLI ci-dessus ; son
+# binaire embarqué annonce « 2.1.296 (Claude Code) »). Somme = celle publiée par Open VSX
+# (…@linux-x64.sha256), revérifiée au téléchargement le 2026-12-04.
+ARG CLAUDE_CODE_EXT_VERSION=2.1.296
+ARG CLAUDE_CODE_EXT_SHA256=31176c4a2a29144673170dfb9affc2589af997d01532f1f7f97f8b93999a3d11
 
 ENV LANG=C.UTF-8 \
     DEBIAN_FRONTEND=noninteractive
@@ -98,22 +102,18 @@ USER root
 RUN find /home/coder -mindepth 1 -delete && test -z "$(ls -A /home/coder)"
 
 # Service de conversation (:8090, lancé par l'entrée à côté de l'éditeur) : pont entre la
-# page de conversation et un agent ACP. Deux dépendances, installées depuis le verrou
-# (`npm ci` refuse tout écart et vérifie chaque somme) :
-#   - ws : le WebSocket du service ;
-#   - @agentclientprotocol/claude-agent-acp : l'agent ACP de Claude. Ses dépendances
-#     OPTIONNELLES sont un second binaire `claude` (~230 Mo) : elles ne sont PAS
-#     installées, l'agent pilote le `claude` déjà dans l'image (CLAUDE_CODE_EXECUTABLE,
-#     posé par chat/server.js). Le garde-fou ci-dessous vérifie les deux points.
-# vibe-acp, l'agent ACP de Mistral Vibe, est déjà fourni par `mistral-vibe`.
+# page de conversation et l'agent ACP de Mistral Vibe (vibe-acp, fourni par `mistral-vibe`).
+# Une dépendance, `ws`, installée depuis le verrou (`npm ci` refuse tout écart et vérifie la
+# somme). Claude n'y est plus (contrat « claude-code-app-builder » v3) : l'agent ACP de Claude
+# (Agent SDK) est RETIRÉ de l'image — le garde-fou ci-dessous le vérifie.
 COPY chat/package.json chat/package-lock.json /opt/lab/chat/
 RUN cd /opt/lab/chat \
  && npm ci --omit=optional --omit=dev --ignore-scripts --no-audit --no-fund \
  && npm cache clean --force \
- && test "$(node -p 'require("./node_modules/@agentclientprotocol/claude-agent-acp/package.json").version')" = "${CLAUDE_AGENT_ACP_VERSION}" \
  && test "$(node -p 'require("./node_modules/ws/package.json").version')" = "${WS_VERSION}" \
- && test -z "$(ls -d node_modules/@anthropic-ai/claude-agent-sdk-* 2>/dev/null)" \
- && test -x /usr/local/bin/claude && command -v vibe-acp >/dev/null
+ && test "$(ls node_modules)" = ws \
+ && test -z "$(find / -xdev -path /proc -prune -o \( -name 'claude-agent-acp' -o -name 'claude-agent-sdk*' \) -print 2>/dev/null)" \
+ && command -v vibe-acp >/dev/null
 COPY chat/server.js /opt/lab/chat/server.js
 COPY chat/public/ /opt/lab/chat/public/
 
@@ -145,6 +145,32 @@ RUN chmod 0755 /usr/local/bin/lab-essai \
  && test "$(jq -r '.main + " " + .contributes.taskDefinitions[0].type' /usr/lib/code-server/lib/vscode/extensions/lab-essai/package.json)" = "./extension.js lab-essai" \
  && test -z "$(ls -A /home/coder)"
 
+# Conception avec Claude Code (chantier « claude-code-app-builder », I2) : la commande de secours
+# qui lance le binaire `claude` non modifié dans /work/conception, relié à la spec.
+COPY bin/lab-conception /usr/local/bin/lab-conception
+RUN chmod 0755 /usr/local/bin/lab-conception \
+ && bash -n /usr/local/bin/lab-conception && lab-conception --help >/dev/null \
+ && test -f /opt/lab/chat/public/conception.html && test -f /opt/lab/chat/public/claude.html
+
+# Extension Claude Code d'Anthropic, INTÉGRÉE à code-server (comme lab-essai) : hors de la maison,
+# non modifiée, présente dans tout espace — y compris pour un dev dont la maison a déjà ses
+# extensions (celles de /opt/lab/extensions ne sont recopiées qu'au tout premier démarrage).
+# Le .vsix est un zip : seul son dossier `extension/` est posé, octet pour octet.
+RUN set -eu; cd /tmp; \
+    curl -fsSL -o cc.vsix "https://open-vsx.org/api/Anthropic/claude-code/linux-x64/${CLAUDE_CODE_EXT_VERSION}/file/Anthropic.claude-code-${CLAUDE_CODE_EXT_VERSION}@linux-x64.vsix"; \
+    echo "${CLAUDE_CODE_EXT_SHA256}  cc.vsix" | sha256sum -c -; \
+    D=/usr/lib/code-server/lib/vscode/extensions/anthropic.claude-code; \
+    mkdir -p "$D"; unzip -q cc.vsix 'extension/*' -d /tmp/cc; cp -a /tmp/cc/extension/. "$D/"; rm -rf cc.vsix /tmp/cc; \
+    chmod -R a+rX,go-w "$D"; \
+    test "$(jq -r '.publisher + "." + .name + "@" + .version' "$D/package.json")" = "Anthropic.claude-code@${CLAUDE_CODE_EXT_VERSION}"; \
+    "$D/resources/native-binary/claude" --version | grep -q "^${CLAUDE_CODE_EXT_VERSION} (Claude Code)"
+
+# Extension intégrée du lab pour la disposition « conversation » (contrat v3, I2) : n'agit que
+# dans l'espace de travail CONV (/tmp/lab-ws/conversation.code-workspace, écrit par l'entrée).
+COPY vscode/lab-conversation/ /usr/lib/code-server/lib/vscode/extensions/lab-conversation/
+RUN chmod -R a+rX,go-w /usr/lib/code-server/lib/vscode/extensions/lab-conversation \
+ && node --check /usr/lib/code-server/lib/vscode/extensions/lab-conversation/extension.js
+
 # Garde-fous de build : ce que l'image ne doit PAS contenir.
 RUN ! command -v sudo && ! command -v docker && ! getent group docker \
  && test "$(id -u coder)" = 1000 && test "$(id -Gn coder)" = coder
@@ -152,7 +178,7 @@ RUN ! command -v sudo && ! command -v docker && ! getent group docker \
 ENV HOME=/home/coder \
     SHELL=/bin/bash \
     DISABLE_AUTOUPDATER=1 \
-    LAB_WORKSPACE_VERSIONS="code-server=${CODE_SERVER_VERSION} gh=${GH_VERSION} claude-code=${CLAUDE_CODE_VERSION} mistral-vibe=${MISTRAL_VIBE_VERSION} ms-python.python=${EXT_PYTHON_VERSION} claude-agent-acp=${CLAUDE_AGENT_ACP_VERSION} ws=${WS_VERSION}"
+    LAB_WORKSPACE_VERSIONS="code-server=${CODE_SERVER_VERSION} gh=${GH_VERSION} claude-code=${CLAUDE_CODE_VERSION} mistral-vibe=${MISTRAL_VIBE_VERSION} ms-python.python=${EXT_PYTHON_VERSION} anthropic.claude-code=${CLAUDE_CODE_EXT_VERSION} ws=${WS_VERSION}"
 
 USER coder
 WORKDIR /work

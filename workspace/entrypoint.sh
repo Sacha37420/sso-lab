@@ -26,6 +26,25 @@
 # Ce qu'elle ne touche jamais : ~/.claude/.credentials.json, le reste de
 # ~/.claude.json, ~/.vibe/.env, ~/.gitconfig, ~/.config/gh, ~/.ssh, les
 # réglages de l'éditeur (~/.local/share/code-server/User).
+#
+# Mode de l'espace (chantier « claude-code-app-builder », I2) — LAB_WS_MODE :
+#   projet (ou absente)  tout ce qui précède, inchangé.
+#   conception           espace relié à une spec d'App Builder, sans projet. Variables lues :
+#     LAB_UID, LAB_DESIGN_SPEC_ID (entier ≥ 1), LAB_APP_BUILDER_MCP_URL (https://…/api/mcp/).
+#     Exige deux tmpfs posés par le moteur : /work/conception (dossier ouvert dans l'éditeur)
+#     et /run/lab-conception (0700, reçoit le jeton App Builder par le service :8090).
+#     L'entrée écrit /work/conception/LISEZMOI.md (sans secret) et RIEN de propre à la
+#     conception dans la maison : ni règles, ni déclaration MCP (~/.claude.json n'est pas
+#     touché). Le serveur MCP `app-builder` n'apparaît qu'à la remise du jeton : c'est le
+#     service :8090 qui pose alors /run/lab-conception/mcp.json (0600) et le lien
+#     /work/conception/.mcp.json vers lui. code-server s'ouvre sur CONV (ci-dessous). Seule la
+#     copie des extensions au premier démarrage est commune aux deux modes (sinon code-server
+#     créerait le dossier vide et l'espace projet ne les recopierait jamais).
+#
+# Disposition « conversation » (contrat v3, I2), dans les deux modes et à CHAQUE démarrage :
+#   /tmp/lab-ws/conversation.code-workspace (CONV) — dossier = dossier de travail, réglages
+#   d'espace qui ne laissent que la conversation Claude Code ; ouvert par `?workspace=CONV`.
+#   Hors de la maison et du dépôt ; l'extension intégrée lab-conversation fait le reste.
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 
@@ -42,6 +61,84 @@ warn() { printf '[lab-workspace] ATTENTION : %s\n' "$*" >&2; }
 err()  { printf '[lab-workspace] ERROR : %s\n' "$*" >&2; }
 die()  { err "$*"; exit 64; }
 
+MODE="${LAB_WS_MODE:-projet}"
+[[ "$MODE" == projet || "$MODE" == conception ]] \
+  || die "LAB_WS_MODE invalide (attendu : projet ou conception)"
+
+# ── Mode conception (I2) ─────────────────────────────────────────────────────
+# Vrai si <chemin> est le point de montage d'un tmpfs PROPRE (champ 4 = racine dans le système de
+# fichiers source, « / » pour un --tmpfs ; un dossier de l'hôte monté en bind aurait sa propre
+# racine, même si l'hôte l'a sur un tmpfs comme /tmp ; champ 5 = point de montage ; le type suit
+# le séparateur « - » dans /proc/self/mountinfo).
+est_tmpfs() {
+  [[ "$(awk -v m="$1" '$5 == m && $4 == "/" { for (i = 7; i <= NF; i++) if ($i == "-") { print $(i + 1); exit } }' /proc/self/mountinfo)" == tmpfs ]]
+}
+prepare_conception() {
+  [[ "${LAB_UID:-}" =~ ^[a-z][a-z0-9]{1,30}$ ]] \
+    || die "LAB_UID absent ou invalide (attendu : ^[a-z][a-z0-9]{1,30}\$)"
+  [[ "${LAB_DESIGN_SPEC_ID:-}" =~ ^[1-9][0-9]{0,14}$ ]] \
+    || die "LAB_DESIGN_SPEC_ID absent ou invalide (entier ≥ 1 attendu)"
+  local url="${LAB_APP_BUILDER_MCP_URL:-}"
+  # https obligatoire hors boucle locale : le jeton voyagera dans un en-tête.
+  [[ "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ \
+     || "$url" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] \
+    || die "LAB_APP_BUILDER_MCP_URL absente ou invalide (https://… attendu ; http:// admis seulement en boucle locale)"
+  WORK=/work/conception
+  # Les deux dossiers DOIVENT être des tmpfs : rien de la conception ne doit toucher un disque.
+  est_tmpfs "$WORK" || die "$WORK n'est pas un tmpfs (le moteur doit le monter en --tmpfs)"
+  est_tmpfs /run/lab-conception || die "/run/lab-conception n'est pas un tmpfs (le moteur doit le monter en --tmpfs)"
+  [[ -w "$WORK" ]] || die "$WORK n'est pas inscriptible par l'uid $(id -u)"
+  [[ -w /run/lab-conception && "$(stat -c %a /run/lab-conception)" == 700 ]] \
+    || die "/run/lab-conception doit appartenir à l'uid $(id -u), mode 0700"
+  [[ -w "$HOME" ]] || die "$HOME n'est pas inscriptible par l'uid $(id -u) : la maison doit appartenir à l'uid 1000"
+
+  cat > "$WORK/LISEZMOI.md" <<EOF || die "écriture de $WORK/LISEZMOI.md impossible"
+# Conception avec Claude Code — spec n° $LAB_DESIGN_SPEC_ID
+
+Cet espace est relié à votre spécification App Builder n° $LAB_DESIGN_SPEC_ID par le bouton
+« Concevoir avec Claude Code » d'App Builder. La conversation avec Claude s'ouvre d'elle-même
+quand App Builder a remis l'accès à la spec.
+
+1. Si Claude Code demande d'approuver le serveur MCP « app-builder » de ce dossier, acceptez-le.
+2. Pour commencer, tapez \`/mcp__app-builder__concevoir $LAB_DESIGN_SPEC_ID\`.
+
+Claude Code demande votre accord avant de modifier la spec. Dans le terminal, \`lab-conception\`
+lance la même chose. Ce dossier est temporaire : il disparaît à la fermeture de l'espace (la spec,
+elle, est dans App Builder).
+EOF
+  log "mode conception : spec $LAB_DESIGN_SPEC_ID, dossier $WORK"
+}
+
+# CONV : disposition « conversation » (contrat v3, I2). Réécrit à chaque démarrage (dans /tmp
+# du conteneur : ni la maison, ni le dépôt). VS Code complet (?folder=…) n'en est pas affecté.
+CONV=/tmp/lab-ws/conversation.code-workspace
+ecrit_conv() {
+  mkdir -p "${CONV%/*}" && jq -n --arg d "$WORK" '{
+    folders: [{path: $d}],
+    settings: {
+      "workbench.activityBar.location": "hidden",
+      "workbench.statusBar.visible": false,
+      "editor.minimap.enabled": false,
+      "breadcrumbs.enabled": false,
+      "workbench.startupEditor": "none",
+      "workbench.editor.showTabs": "single",
+      "workbench.editor.empty.hint": "hidden",
+      "workbench.layoutControl.enabled": false,
+      "workbench.tips.enabled": false,
+      "workbench.welcomePage.walkthroughs.openOnInstall": false,
+      "window.commandCenter": false,
+      "chat.commandCenter.enabled": false,
+      "claudeCode.preferredLocation": "panel",
+      "claudeCode.hideOnboarding": true
+    }
+  }' > "$CONV.tmp" && mv -f "$CONV.tmp" "$CONV"
+}
+
+echec=0
+if [[ "$MODE" == conception ]]; then
+  prepare_conception
+else
+# ── Mode projet : sections 1 à 4, inchangées ─────────────────────────────────
 # ── 1. Variables d'I3 ────────────────────────────────────────────────────────
 # Validées strictement : elles finissent dans un chemin et dans une ligne de
 # commande. Mêmes formes que le registre du lab (contrat I1).
@@ -65,7 +162,6 @@ fi
 [[ -n "${!TOKEN_VAR:+x}" ]] || warn "$TOKEN_VAR absente : le MCP du lab refusera les appels."
 [[ -n "${GH_TOKEN:+x}" ]]   || warn "GH_TOKEN absente : git push et gh demanderont une authentification."
 
-echec=0
 
 # ── 2. Règles du lab (I8) ────────────────────────────────────────────────────
 for cible in "$HOME/.claude/CLAUDE.md" "$HOME/.vibe/AGENTS.md"; do
@@ -150,6 +246,11 @@ if [[ -n "${LAB_GIT_AUTHOR_EMAIL:-}" && -z "$(git config --global user.email 2>/
   export GIT_AUTHOR_EMAIL="$LAB_GIT_AUTHOR_EMAIL" GIT_COMMITTER_EMAIL="$LAB_GIT_AUTHOR_EMAIL"
 fi
 
+fi   # fin du mode projet (sections 1 à 4)
+
+if ecrit_conv; then log "disposition « conversation » : $CONV (dossier $WORK)"
+else err "disposition « conversation » non écrite ($CONV)"; echec=1; fi
+
 # ── 5. Extensions fournies par l'image ───────────────────────────────────────
 # Au premier démarrage seulement : ensuite le dossier appartient au dev
 # (il installe, retire et met à jour ses extensions comme il veut).
@@ -186,11 +287,13 @@ lance_editeur() {
   # ouvert — qu'il préfère au dossier donné ici. Or l'espace ne monte que le
   # projet en cours : sans cette option, ouvrir un second projet affichait
   # « Workspace does not exist » sur le dossier du précédent.
+  # En conception, code-server s'ouvre sur CONV par défaut (I2) ; en projet, sur le dossier.
+  local cible="$WORK"; [[ "$MODE" == conception ]] && cible="$CONV"
   code-server \
     --config "$LAB_DIR/code-server.yaml" \
     --abs-proxy-base-path "/ws/$LAB_UID" \
     --ignore-last-opened \
-    "$WORK" &
+    "$cible" &
   PID_EDITEUR=$!; DEBUT_EDITEUR=$SECONDS
 }
 lance_chat() {

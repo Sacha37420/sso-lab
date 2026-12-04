@@ -1,6 +1,8 @@
 // Conversation complète jouée en navigateur réel (Chromium, Playwright) contre le service de
 // conversation, À TRAVERS un proxy qui retire le préfixe /ws/<uid>/_chat (ce que fera la
-// passerelle du lab), avec le faux agent ACP (tests/faux_agent_acp.js).
+// passerelle du lab), avec le faux agent ACP (tests/faux_agent_acp.js) dans le rôle de Vibe, seul
+// assistant de cet écran (contrat « claude-code-app-builder » v3 : Claude se parle dans VS Code ;
+// `?agent=claude` affiche une page de renvoi, sans script ni WebSocket).
 //
 // Lancé par verify.sh dans un conteneur jetable de l'image du runner. Variables :
 //   CHAT_URL   http://<proxy>:<port>/ws/<uid>/_chat/
@@ -53,7 +55,7 @@ const prefixe = new URL(URL_CHAT).pathname;
       });
       return {
         large: document.documentElement.scrollWidth, fenetre: innerWidth,
-        filLarge: document.getElementById('fil').scrollWidth - document.getElementById('fil').clientWidth,
+        filLarge: document.getElementById('fil') ? document.getElementById('fil').scrollWidth - document.getElementById('fil').clientWidth : 0,
         petites: visibles.filter(e => { const r = e.getBoundingClientRect(); return r.height < 43.5 || r.width < 43.5; })
           .map(e => `${e.tagName.toLowerCase()}#${e.id || e.className}:${Math.round(e.getBoundingClientRect().width)}x${Math.round(e.getBoundingClientRect().height)}`),
       };
@@ -87,11 +89,12 @@ const prefixe = new URL(URL_CHAT).pathname;
   const tiroir = async () => { if (LARGEUR < 900) { await page.click('#ouvrir-tiroir'); await page.waitForSelector('.app.tiroir-ouvert'); } };
 
   await etape('page', async () => {
-    await page.goto(URL_CHAT + '?agent=claude', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.goto(URL_CHAT + '?agent=vibe', { waitUntil: 'domcontentloaded', timeout: 60000 });
     await attendTexte('.vide', 'Nouvelle conversation');
     await etat('· connecté');
-    verifie((await page.textContent('#projet')) === 'demo-app' && (await page.textContent('#etat-connexion')).startsWith('Claude Code'), 'projet ou assistant absent de l\'en-tête');
-    verifie((await page.getAttribute('.bascule button[data-agent="claude"]', 'aria-pressed')) === 'true', 'assistant en cours non marqué dans la bascule');
+    verifie((await page.textContent('#projet')) === 'demo-app' && (await page.textContent('#etat-connexion')).startsWith('Mistral Vibe'), 'projet ou assistant absent de l\'en-tête');
+    verifie((await page.getAttribute('.bascule button[data-agent="vibe"]', 'aria-pressed')) === 'true', 'assistant en cours non marqué dans la bascule');
+    verifie(await compte('.bascule button[data-agent="claude"]') === 0, 'bouton Claude encore proposé dans la bascule');
     verifie(!(await page.isChecked('#auto')), '« tout accepter » coché par défaut');
     await controle('nouvelle-conversation');
   });
@@ -223,15 +226,24 @@ const prefixe = new URL(URL_CHAT).pathname;
     await dit('bonjour encore');
     await attendQue(() => document.querySelectorAll('.msg-user').length === 10 && !document.getElementById('envoyer').hidden);
   });
-  await etape('bascule', async () => {
-    await page.click('.bascule button[data-agent="vibe"]');
-    await attendTexte('.vide', 'Mistral Vibe');
+  await etape('renvoi_claude', async () => {        // Claude se parle dans VS Code : page de renvoi, puis retour sur Vibe
+    const avant = res.sockets;
+    await page.goto(URL_CHAT + '?agent=claude', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await attendTexte('#message', 'Claude se parle dans VS Code : rouvrez depuis lab-admin, bouton « Claude »');
+    const editeur = await page.$eval('a[href="../"]', a => a.href).catch(() => null);
+    verifie(editeur && new URL(editeur).pathname === prefixe.replace(/_chat\/$/, ''), 'lien vers l\'éditeur absent ou inattendu : ' + editeur);
+    verifie(await compte('a[href="./?agent=vibe"]') === 1, 'lien vers Vibe absent');
+    verifie(await compte('script') === 0 && await compte('#texte, #envoyer, .bascule') === 0, 'la page de renvoi porte un script ou une saisie');
+    await page.waitForTimeout(2000);
+    verifie(res.sockets === avant, 'la page de renvoi a ouvert une connexion WebSocket');
+    await controle('renvoi-claude');
+    await page.click('a[href="./?agent=vibe"]');
+    await attendQue(() => document.querySelectorAll('.msg-user').length === 10);   // la conversation reprise juste avant
+    await etat('· connecté');
     await repos();
-    verifie(page.url().endsWith('?agent=vibe') && (await page.textContent('#etat-connexion')).startsWith('Mistral Vibe'), 'bascule non reflétée');
-    await dit('bonjour');
-    await attendTexte('.msg-agent', 'faux agent vibe');
-    await repos();
-    await controle('bascule-vibe');
+    verifie(page.url().endsWith('?agent=vibe') && (await page.textContent('#etat-connexion')).startsWith('Mistral Vibe'), 'retour sur Vibe non reflété');
+    verifie(res.sockets > avant, 'aucune connexion WebSocket au retour sur Vibe');
+    await controle('retour-vibe');
   });
   await etape('sans_identifiants', async () => {
     console.log('ACTION sans-identifiants');
@@ -245,25 +257,18 @@ const prefixe = new URL(URL_CHAT).pathname;
     verifie((await page.textContent('#etat-connexion')).includes('à connecter'), 'état « à connecter » absent de l\'en-tête');
     verifie(new URL(await page.$eval('#panneau-auth a', a => a.href)).pathname === prefixe.replace(/_chat\/$/, ''), 'lien vers l\'éditeur inattendu');
     await controle('sans-identifiants-vibe');
-    await page.click('.bascule button[data-agent="claude"]');
-    await repos();
-    await dit('bonjour');
-    await page.waitForSelector('#panneau-auth', { timeout: 30000 });
-    const c = await page.textContent('#panneau-auth');
-    verifie(c.includes("n'est pas connecté") && c.includes('/login'), 'explication Claude absente');
-    await controle('sans-identifiants-claude');
     console.log('ACTION avec-identifiants');
     await page.waitForTimeout(4000);
     await page.click('#panneau-auth button');
     await attendTexte('.vide', 'Nouvelle conversation');
     await repos();
     await dit('bonjour');
-    await attendTexte('.msg-agent', 'faux agent claude');
+    await attendTexte('.msg-agent', 'faux agent vibe');
   });
   await etape('rechargement', async () => {           // la page rechargée retrouve l'assistant et la conversation
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await attendTexte('.msg-agent', 'faux agent claude');
-    verifie(page.url().endsWith('?agent=claude'), 'assistant perdu au rechargement');
+    await attendTexte('.msg-agent', 'faux agent vibe');
+    verifie(page.url().endsWith('?agent=vibe'), 'assistant perdu au rechargement');
   });
   await etape('theme_sombre', async () => {
     const c2 = await browser.newContext({ viewport: { width: LARGEUR, height: HAUTEUR }, deviceScaleFactor: LARGEUR < 900 ? 2 : 1, colorScheme: 'dark', locale: 'fr-FR' });

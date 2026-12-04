@@ -212,7 +212,8 @@ class OpenTests(unittest.IsolatedAsyncioTestCase):
             self.m._reaper.cancel()
 
     async def test_url_selon_la_cible(self):
-        want = {"editor": ("/ws/alice/", {}), "chat-claude": ("/ws/alice/_chat/", {"agent": ["claude"]}),
+        want = {"editor": ("/ws/alice/", {}),
+                "conversation": ("/ws/alice/", {"workspace": ["/tmp/lab-ws/conversation.code-workspace"]}),
                 "chat-vibe": ("/ws/alice/_chat/", {"agent": ["vibe"]})}
         for target, (path, params) in want.items():
             out = await self.m.open("alice", "zzapp", "alice", "", None, target)
@@ -225,9 +226,26 @@ class OpenTests(unittest.IsolatedAsyncioTestCase):
             # Même forme qu'avant, plus « target ».
             self.assertEqual(set(out), {"url", "uid", "app", "target", "reused", "ticket_expires_in", "workspace"})
             self.assertEqual((out["uid"], out["app"], out["ticket_expires_in"]), ("alice", "zzapp", 60))
-        # « agent » avant « ticket », comme l'écrit le contrat.
-        out = await self.m.open("alice", "zzapp", "alice", "", None, "chat-claude")
-        self.assertRegex(out["url"], r"^https://lab\.test/ws/alice/_chat/\?agent=claude&ticket=[\w-]{43}$")
+        # « agent » / « workspace » avant « ticket », comme l'écrit le contrat (v3 : `/` non échappé).
+        out = await self.m.open("alice", "zzapp", "alice", "", None, "chat-vibe")
+        self.assertRegex(out["url"], r"^https://lab\.test/ws/alice/_chat/\?agent=vibe&ticket=[\w-]{43}$")
+        out = await self.m.open("alice", "zzapp", "alice", "", None, "conversation")
+        self.assertRegex(out["url"], r"^https://lab\.test/ws/alice/\?workspace=/tmp/lab-ws/conversation\.code-workspace"
+                                     r"&ticket=[\w-]{43}$")
+
+    async def test_chat_claude_supprimee(self):
+        """Contrat claude-code-app-builder v3 : Claude n'est plus proposé dans l'écran ACP."""
+        self.assertNotIn("chat-claude", ws_module.TARGETS)
+        self.assertEqual(set(ws_module.TARGETS), {"editor", "conversation", "chat-vibe"})
+
+    async def test_conversation_garde_workspace_a_l_echange(self):
+        out = await self.m.open("alice", "zzapp", "alice", "", None, "conversation")
+        url = urlsplit(out["url"])
+        d, info = self.m.authorize("alice", f"{url.path}?{url.query}", "", ALLOW)
+        self.assertEqual(d, "redirect")
+        loc = urlsplit(info["location"])
+        self.assertEqual((loc.path, parse_qs(loc.query)),
+                         ("/ws/alice/", {"workspace": ["/tmp/lab-ws/conversation.code-workspace"]}))
 
     async def test_defaut_editeur(self):
         out = await self.m.open("alice", "zzapp", "alice", "", None)
@@ -252,7 +270,7 @@ class OpenTests(unittest.IsolatedAsyncioTestCase):
         """Ouvrir la conversation ne ferme pas l'éditeur (ni l'inverse) ; un autre projet, si."""
         a = await self.m.open("alice", "zzapp", "alice", "", None, "editor")
         ws = self.m.get("alice")
-        b = await self.m.open("alice", "zzapp", "alice", "", None, "chat-claude")
+        b = await self.m.open("alice", "zzapp", "alice", "", None, "chat-vibe")
         c = await self.m.open("alice", "zzapp", "alice", "", None, "editor")
         self.assertEqual((a["reused"], b["reused"], c["reused"]), (False, True, True))
         self.assertIs(self.m.get("alice"), ws)
@@ -274,7 +292,7 @@ class OpenTests(unittest.IsolatedAsyncioTestCase):
         seq = iter([None, Resp(502), Resp(404), Resp(200, {"ok": True})])
         self.m.answers["_chat/healthz"] = lambda: next(seq)
         t0 = time.time()
-        await self.m.open("alice", "zzapp", "alice", "", None, "chat-claude")
+        await self.m.open("alice", "zzapp", "alice", "", None, "chat-vibe")
         self.assertEqual(self.m.probes, ["_chat/healthz"] * 4)
         self.assertGreater(time.time() - t0, 1.9)
         # Espace neuf, conversation : une seule attente, celle du service de conversation.
@@ -451,15 +469,23 @@ class RouteTests(unittest.TestCase):
             self.assertRegex(r.json()["url"], r"^https://lab\.test/ws/alice/\?ticket=", body)
 
     def test_cibles_conversation(self):
-        for target, agent in (("chat-claude", "claude"), ("chat-vibe", "vibe")):
+        for target, agent in (("chat-vibe", "vibe"),):
             r = self.post(json={"target": target})
             self.assertEqual(r.status_code, 200)
             self.assertEqual(r.json()["target"], target)
             self.assertRegex(r.json()["url"], rf"^https://lab\.test/ws/alice/_chat/\?agent={agent}&ticket=[\w-]{{43}}$")
             self.assertEqual(r.json()["workspace"]["app"], "zzapp")
 
+    def test_cible_conversation(self):
+        r = self.post(json={"target": "conversation"})
+        self.assertEqual((r.status_code, r.json()["target"]), (200, "conversation"))
+        self.assertRegex(r.json()["url"], r"^https://lab\.test/ws/alice/\?workspace=/tmp/lab-ws/conversation\.code-workspace"
+                                          r"&ticket=[\w-]{43}$")
+        self.assertEqual((r.json()["workspace"]["app"], r.json()["workspace"]["mode"]), ("zzapp", "projet"))
+
     def test_cible_inconnue_400(self):
-        for bad in ("chat", "chat-gpt", "Editor", "chat-claude ", "editor/../x", 5, True, ["chat-claude"], {"a": 1}):
+        for bad in ("chat", "chat-gpt", "Editor", "chat-claude", "chat-claude ", "Conversation", "editor/../x", 5, True,
+                    ["chat-vibe"], {"a": 1}):
             r = self.post(json={"target": bad})
             self.assertEqual(r.status_code, 400, bad)
             self.assertEqual((r.json()["error"], r.json()["field"]), ("invalid", "target"), bad)
@@ -474,7 +500,7 @@ class RouteTests(unittest.TestCase):
 
     def test_memes_refus_quelle_que_soit_la_cible(self):
         """La cible n'ouvre rien de plus que l'éditeur : mêmes gardes, avant tout le reste."""
-        for body in (None, {"target": "editor"}, {"target": "chat-claude"}, {"target": "chat-vibe"}, {"target": "x"}):
+        for body in (None, {"target": "editor"}, {"target": "conversation"}, {"target": "chat-vibe"}, {"target": "x"}):
             kw = {} if body is None else {"json": body}
             self.who["uid"] = "alice"
             self.assertEqual(self.post("zzbob", **kw).status_code, 404, body)      # projet d'un autre
@@ -487,14 +513,14 @@ class RouteTests(unittest.TestCase):
     def test_superutilisateur_dans_l_espace_d_un_autre(self):
         """Comme pour l'éditeur : l'espace est celui du propriétaire, le ticket celui de l'appelant."""
         self.who["uid"] = "zzroot"
-        r = self.post("zzbob", json={"target": "chat-claude"})
+        r = self.post("zzbob", json={"target": "chat-vibe"})
         self.assertEqual(r.status_code, 200)
-        self.assertRegex(r.json()["url"], r"^https://lab\.test/ws/bob/_chat/\?agent=claude&ticket=")
+        self.assertRegex(r.json()["url"], r"^https://lab\.test/ws/bob/_chat/\?agent=vibe&ticket=")
         self.assertEqual((r.json()["uid"], r.json()["workspace"]["opened_by"], r.json()["workspace"]["github_token"]),
                          ("bob", "zzroot", False))
 
     def test_fermeture_inchangee(self):
-        self.post(json={"target": "chat-claude"})
+        self.post(json={"target": "chat-vibe"})
         r = self.http.delete("/mcp/api/projects/zzapp/workspace")
         self.assertEqual((r.status_code, r.json()), (200, {"app": "zzapp", "closed": True}))
 

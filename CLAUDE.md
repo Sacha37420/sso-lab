@@ -120,7 +120,7 @@ la bascule » en fin de section). Contrat complet, interfaces et preuves : `chan
 - Pour `admins` en plus : « Nouvel utilisateur ». Les anciennes routes `/outils`, `/conception`,
   `/apps-hebergees`, `/debug` et `/code` (la route Angular, pas code-server) sont des redirections.
 - Toute nouvelle vue backend est d'admin tant qu'elle ne déclare rien (`IsLabAdmin` par défaut) ;
-  toute nouvelle route Angular d'admin porte `adminGuard`. Les tests backend demandent un
+  toute nouvelle route Angular d'admin porte `adminGuard` (sauf `/concevoir`, voir « deux niveaux »). Les tests backend demandent un
   PostgreSQL jetable (le rôle `lab` ne peut pas créer de base) : commande en tête de
   `lab-admin/backend/api/tests.py`.
 
@@ -143,7 +143,7 @@ la bascule » en fin de section). Contrat complet, interfaces et preuves : `chan
 |---|---|---|
 | **Moteur** | `lab-mcp/` (racine, pas un sous-module), conteneurs `lab-mcp` + `lab-ws-gateway` | **Seul composant privilégié** (monte `docker.sock`). Deux entrées sur les mêmes fonctions : `/mcp` pour une IA, `/mcp/api/…` pour l'interface. Description faisant foi : `lab-mcp/API.md` |
 | **Interface** | `lab-admin` | « Mes projets » et page projet : tout se fait **sans IA**. N'a ni socket Docker ni script ; son frontend appelle le moteur |
-| **Espace de travail** | `workspace/` (image `lab-workspace`), conteneur `ws-<uid>` | Un VS Code par projet, à la demande : code-server (`:8080`), Claude Code, Mistral Vibe ; et un écran de conversation pour téléphone (`:8090`, `workspace/chat/`, servi sous `/ws/<uid>/_chat/`) qui relaie un agent ACP (`claude-agent-acp`, `vibe-acp`). Pas de Docker, pas de `sudo`, ni `dev-net` ni `sso-net` |
+| **Espace de travail** | `workspace/` (image `lab-workspace`), conteneur `ws-<uid>` | Un VS Code par projet, à la demande : code-server (`:8080`), Claude Code, Mistral Vibe ; et un écran de conversation pour téléphone (`:8090`, `workspace/chat/`, servi sous `/ws/<uid>/_chat/`) qui relaie l'agent ACP de Vibe (`vibe-acp`) ; Claude se parle dans VS Code (extension officielle `Anthropic.claude-code`, intégrée à l'image, disposition « conversation » `?workspace=/tmp/lab-ws/conversation.code-workspace`). Pas de Docker, pas de `sudo`, ni `dev-net` ni `sso-net` |
 | **pgAdmin par dev** | conteneur `pg-<uid>`, relais `lab-pg-relay` (`lab-mcp/pg-relay/`) | Un pgAdmin à la demande vers la **seule** base du dev, sans mot de passe enregistré, sur un réseau interne qui ne joint que le relais PostgreSQL |
 | **Comptes d'envoi d'email** | `lab-mcp/labmcp/smtp.py`, `scripts/app-smtp.sh`, `scripts/app-restart.sh` | Un dev définit ses comptes SMTP ; le lab pose les variables `EMAIL_*` de Django dans l'app. **Pas de service d'envoi** : l'app parle à son fournisseur |
 | **Scripts** | `scripts/app-*.sh` (dont `app-preview.sh`), `validate-app.sh`, `check-app-name.sh`, `dev-db.sh`, `lab-lock.sh`, `lib/registry.sh` | Les seules commandes que le moteur exécute |
@@ -187,7 +187,9 @@ la bascule » en fin de section). Contrat complet, interfaces et preuves : `chan
   permission DRF par défaut `IsLabAdmin`). Toute nouvelle vue est d'admin tant qu'elle ne déclare
   rien ; toute nouvelle route Angular porte `adminGuard`. Seule exception backend (2026-11-11) :
   `/api/spec-links/<app>/` (`IsLabMember`, lignes de l'appelant seulement ; l'inventaire
-  `MEMBER_ROUTES` est tenu par `DefaultDenyTests`). Ne jamais recréer `lab-admin-backend`
+  `MEMBER_ROUTES` est tenu par `DefaultDenyTests`). Seule exception frontend (2026-12-04, chantier
+  `claude-code-app-builder`) : la route `/concevoir/<spec_id>` porte `labGuard` sans `adminGuard` —
+  c'est le moteur qui décide (dev inscrit, pour lui-même). Ne jamais recréer `lab-admin-backend`
   sur une image antérieure au commit `c4449e8` avec `KEYCLOAK_REQUIRED_GROUPS=admins,developers`.
 - **`code-server` (`/code`) est réservé au groupe `admins`** (`OAUTH2_PROXY_ALLOWED_GROUPS`,
   `sso-lab/docker-compose.yml`) : il monte tout le dépôt, le socket Docker, `~/.ssh` et
@@ -227,12 +229,37 @@ la bascule » en fin de section). Contrat complet, interfaces et preuves : `chan
   décision du moteur ne dépend jamais du chemin. Dans `lab-mcp/gateway/Caddyfile`, le bloc `@chat`
   reste avant `@ws`. Le service (`:8090`) n'authentifie rien : ne jamais le joindre autrement que
   par la passerelle. Il tourne dans le conteneur d'espace existant — aucun conteneur, réseau ni
-  montage en plus. Ouverture : `POST …/workspace` avec `{"target": "chat-claude" | "chat-vibe"}`.
+  montage en plus. Ouverture : `POST …/workspace` avec `{"target": "chat-vibe"}`.
   Essais rejouables sans rien toucher en service : `bash lab-mcp/tests/chat/run.sh`,
   `WS_IMAGE=lab-workspace:latest bash workspace/verify.sh`.
 - **Dans une conversation, l'assistant demande avant d'agir** : le service impose le mode « demander »
   à chaque ouverture et reprise (Vibe démarre de lui-même en `accept-edits`, y compris en ACP).
   « Tout accepter » est un réglage par conversation, jamais actif par défaut ni mémorisé.
+- **Claude n'est plus une cible de l'écran de conversation** (décision du propriétaire, 2026-12-04,
+  chantier `claude-code-app-builder`) : `claude-agent-acp` est l'Agent SDK, que les conditions
+  d'Anthropic réservent à une clé d'API — pas à une connexion par abonnement proposée par un tiers.
+  `chat-claude` rend `400` ; `target: "conversation"` ouvre VS Code sur
+  `/tmp/lab-ws/conversation.code-workspace` (seule la conversation de l'extension officielle, pleine
+  largeur, téléphone compris). Ne pas réintroduire Claude par ACP ni par l'Agent SDK avec un
+  abonnement. Moteur, image d'espace et lab-admin se déploient ensemble.
+- **Mode conception d'un espace** (2026-12-04) : `POST/DELETE /mcp/api/design/workspace {"spec_id"}`,
+  ouvert depuis App Builder (« Concevoir avec Claude Code ») par la page lab-admin `/concevoir/<spec>`.
+  Même `ws-<uid>`, étiquettes `lab.ws.mode=conception`/`lab.ws.spec`, montages exactement la maison
+  + tmpfs `/work/conception` et `/run/lab-conception` (0700), environnement `LAB_UID`, `LAB_WS_MODE`,
+  `LAB_DESIGN_SPEC_ID`, `LAB_APP_BUILDER_MCP_URL` — ni projet, ni jeton du moteur, ni jeton GitHub.
+  Ouvrir l'un des deux modes ferme l'autre ; un redémarrage du moteur ferme aussi les espaces en
+  conception.
+- **Le jeton App Builder d'une conception est remis par le navigateur du titulaire à son propre
+  espace** : App Builder crée un `abt_` (portée écrire, 1 jour) et le pose par `fetch` même origine,
+  sans `Authorization`, sur `/ws/<uid>/_chat/api/app-builder-token` (`core/conception.service.ts`) ;
+  révoqué si la remise échoue. Le jeton et sa configuration MCP n'existent que dans
+  `/run/lab-conception` (tmpfs, 0600) ; `/work/conception/.mcp.json` n'en est qu'un lien.
+  L'approbation du serveur MCP est donnée par l'utilisateur dans Claude Code, jamais contournée.
+  **`/ws/` ne doit jamais entrer dans `tokenBases()`** : le jeton Keycloak partirait vers l'espace.
+- **Faiblesse connue, préexistante** : toutes les apps partagent une origine, et le cookie d'espace
+  (`Path=/ws/<uid>/`) est envoyé par une page de n'importe quelle app de cette origine. Le récepteur
+  du jeton n'accepte qu'un `Origin` du lab et qu'une remise par conception (`409 already_set`), mais
+  une app compromise de l'origine pourrait écrire dans l'espace. Non traité.
 - **Inactivité d'un espace** : trois signes — requête par la passerelle, battement de code-server,
   `last_activity_ms` du service de conversation (ignoré s'il est absent, en erreur ou dans le futur).
 
@@ -349,7 +376,8 @@ non éprouvés : un vrai appel Claude/Mistral avec outils, Claude Code réel rel
   à une spec ; page `/connexion-ia`). Un `abt_` n'ouvre que `/api/mcp/` ; un jeton Keycloak n'y
   entre pas. **Limite assumée** : le jeton ne revérifie pas les groupes Keycloak de son titulaire
   pendant sa durée de vie (il ne donne accès qu'à ses propres specs). Le jeton est posé par
-  l'utilisateur lui-même : ni lab-admin ni le moteur ne le transportent.
+  l'utilisateur lui-même : ni lab-admin ni le moteur ne le transportent — seul le navigateur du
+  titulaire le remet, à son propre espace en conception (voir « Mode conception d'un espace »).
 - **Passerelle** : la remise porte `fingerprint` (sha256 du contenu remis, stable tant qu'il ne
   change pas — `updated_at` change à chaque enregistrement automatique et ne sert pas de témoin) ;
   lab-admin garde le lien projet ↔ spec (`spec_links`), signale une spec modifiée et la transmet
@@ -488,6 +516,11 @@ Le cadriciel suit la même discipline : toute tâche de plusieurs lots a son `to
 - **`lab-mcp/gateway/Caddyfile` est monté en fichier dans `lab-ws-gateway`** : une modification
   n'est lue qu'au redémarrage du conteneur (`admin off`), mais elle partira à ce redémarrage,
   voulu ou non.
+- **L'extension Claude Code réécrit `claudeCode.preferredLocation` dans les réglages utilisateur**
+  à chaque ouverture manuelle : l'ouvrir par programme (`claude-vscode.editor.open`, 6ᵉ argument
+  `{programmatic: 'pin-to-panel'}`) l'évite.
+- **Les webviews de VS Code (donc la conversation Claude) restent blanches en http hors
+  `localhost`** (`crypto.subtle` absent) : en essai, appeler la passerelle par `http://localhost`.
 - **Un espace ouvert avant une mise à jour de l'image garde l'ancienne** : y ouvrir une conversation
   attend 25 s puis donne un 502. Fermer l'espace et le rouvrir.
 - **`wait -n` de bash perd un enfant mort pendant qu'on attendait autre chose** : l'entrée de

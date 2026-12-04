@@ -94,9 +94,13 @@ continue tant qu'une fenêtre de l'éditeur reste connectée, ou dernière activ
 (ci-dessous).
 
 **Écran de conversation** (chantier espace-chat) — le même espace porte un second service, sur
-`:8090` : l'écran où l'on ne voit que la conversation avec Claude Code ou Mistral Vibe (pensé pour le
-téléphone). Rien de plus côté moteur qu'une cible d'ouverture : `{"target": "chat-claude" |
-"chat-vibe"}` rend l'URL `/ws/<uid>/_chat/?agent=…&ticket=…` au lieu de `/ws/<uid>/?ticket=…`.
+`:8090` : l'écran où l'on ne voit que la conversation avec Mistral Vibe (pensé pour le téléphone).
+Rien de plus côté moteur qu'une cible d'ouverture : `{"target": "chat-vibe"}` rend l'URL
+`/ws/<uid>/_chat/?agent=vibe&ticket=…` au lieu de `/ws/<uid>/?ticket=…`. Claude n'y est plus proposé
+(contrat claude-code-app-builder v3) : `{"target": "conversation"}` ouvre VS Code en disposition
+« conversation » (`?workspace=/tmp/lab-ws/conversation.code-workspace`), avec l'extension d'Anthropic.
+**Mode conception** (même contrat) : `POST/DELETE /mcp/api/design/workspace`, espace sans projet ni
+jeton, relié à une spec d'App Builder — `API.md` §3.6.
 Même conteneur, même réseau, même ticket, même cookie, même décision à chaque requête : la
 passerelle pose pour `/ws/<uid>/_chat/…` exactement la question qu'elle pose pour l'éditeur, retire
 `/ws/<uid>/_chat` et relaie vers `ws-<uid>:8090`. Deux choses propres à la conversation :
@@ -322,6 +326,8 @@ que le compose ne les transmet pas (relu le 2026-11-08).
   bout en bout par une passerelle jetable vers de faux espaces (HTTP, WebSocket, refus, attente,
   fermeture après inactivité). Rejouable à tout moment : ne construit aucune image, ne touche ni au
   moteur ni à la passerelle en service (conteneurs `zz-chat-mcp-*`, réseau sans sortie) ;
+- `tests/test_design.py` et `tests/design/` — espace en conception (claude-code-app-builder) : `bash lab-mcp/tests/design/run.sh`
+  joue les tests du moteur seul, puis un essai Docker réel (conteneurs `zz-conc-mcp*`, `docker inspect`) ;
 - `tests/pgadmin_check.py` — ce qu'un pgAdmin par dev contient et accepte, par son API ;
 - `tests/test_seed.py` et `tests/seed/` — graine de création (`seed` de `POST /projects` et de
   `create_app`, `labmcp/seed.py`) : `bash lab-mcp/tests/seed/run.sh` joue chaque refus de validation

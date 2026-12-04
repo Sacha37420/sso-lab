@@ -1,0 +1,45 @@
+/* Page « espace en conception » : mêmes variables que style.css (jeu « Foyer »), aucune couleur
+   en dur plus bas. Thème clair/sombre suivant le système. */
+:root {
+  --accent: #2a6df4; --accent-on: #ffffff;
+  --bg: #f6f7fb; --card: #ffffff; --border: #e2e5ee;
+  --text: #12141c; --text-mute: #5b6172;
+  --font-ui: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --r-md: 12px; --cible: 44px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent: #5b8dff; --accent-on: #0c0e14;
+    --bg: #0c0e14; --card: #14171f; --border: #262b38;
+    --text: #eef0f5; --text-mute: #98a0b3;
+    color-scheme: dark;
+  }
+}
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0; padding: 16px; min-height: 100vh;
+  font-family: var(--font-ui); font-size: 16px; line-height: 1.5;
+  color: var(--text); background: var(--bg);
+  display: flex; align-items: center; justify-content: center;
+  -webkit-text-size-adjust: 100%;
+}
+.carte {
+  width: 100%; max-width: 560px; padding: 24px;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--r-md);
+}
+h1 { font-size: 1.25rem; margin: 0 0 12px; }
+p, li { color: var(--text-mute); }
+#message { color: var(--text); font-weight: 600; }
+code { font-family: var(--font-mono); color: var(--text); }
+ol { padding-left: 1.25rem; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: var(--cible); min-width: var(--cible); padding: 0 18px; margin-top: 8px;
+  border-radius: var(--r-md); background: var(--accent); color: var(--accent-on);
+  text-decoration: none; font-weight: 600;
+}
+.btn:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+.btn + .btn { margin-left: 8px; }
+.btn-secondaire { background: var(--card); color: var(--text); border: 1px solid var(--border); }

@@ -23,10 +23,17 @@ sous `/ws/<uid>/`) et le service de conversation (`:8090`, servi sous
 même décision : la cible (`target`) ne choisit que l'URL rendue et le service
 dont on attend qu'il réponde. Ouvrir l'un ne ferme pas l'autre.
 
+DEUX MODES (chantier claude-code-app-builder, I1) : « projet » (le clone d'un
+projet monté sur `/work/<app>`, jeton du moteur, jeton GitHub) et « conception »
+(aucun projet : deux tmpfs, ni jeton du moteur ni jeton GitHub, une étiquette
+`spec_id` que le moteur ne vérifie pas). Même nom de conteneur, même réseau, même
+enfermement : un dev n'a toujours qu'UN espace, et ouvrir l'un ferme l'autre.
+
 Tout l'état est en mémoire, et seuls des condensats (SHA-256) des jetons,
 tickets et cookies sont gardés. Un redémarrage du moteur invalide donc tous les
 jetons d'espace : `reconcile()` ferme alors les espaces restés ouverts plutôt
-que de laisser tourner des conteneurs dont le jeton ne vaut plus rien.
+que de laisser tourner des conteneurs dont le jeton ne vaut plus rien. Un espace
+en conception est fermé de la même façon (décision du §8, voir `reconcile`).
 """
 from __future__ import annotations
 
@@ -50,32 +57,66 @@ from .errors import LabError
 HEARTBEAT = ".local/share/code-server/heartbeat"  # touché par code-server tant qu'une fenêtre est connectée
 
 # Cibles d'ouverture (API.md §3.6) : cible → (sous-dossier servi par la passerelle, paramètres de l'URL).
+# Contrat claude-code-app-builder v3 : Claude n'est plus proposé dans l'écran de conversation ACP
+# (« chat-claude » supprimée) ; il se parle dans VS Code, disposition « conversation » : le fichier
+# d'espace CONV, écrit par l'image à chaque démarrage (I2), ouvert par `?workspace=`.
 CHAT = "_chat/"
+CONV = "/tmp/lab-ws/conversation.code-workspace"
 TARGETS: dict[str, tuple[str, dict[str, str]]] = {
     "editor": ("", {}),
-    "chat-claude": (CHAT, {"agent": "claude"}),
+    "conversation": ("", {"workspace": CONV}),
     "chat-vibe": (CHAT, {"agent": "vibe"}),
 }
-READY_TIMEOUT = 25      # attente de la cible demandée, éditeur comme conversation
+
+
+def target_url(base: str, target: str, ticket: str) -> str:
+    """URL d'une cible : paramètres de la cible, puis le ticket. `/` laissé tel quel dans la valeur
+    de `workspace` (forme écrite au contrat) ; le ticket est en base64 URL, rien à échapper."""
+    sub, params = TARGETS[target]
+    return f"{base}{sub}?{urlencode({**params, 'ticket': ticket}, safe='/')}"
+READY_TIMEOUT = 25      # attente de la cible demandée, éditeur comme conversation (conception : les deux, même limite)
 CLOCK_SLACK = 5         # un `last_activity_ms` plus loin que cela dans le futur est une erreur du service
+
+# Mode conception (I1). L'utilisateur `coder` de l'image : uid/gid 1000 (workspace/Dockerfile,
+# « groupadd -g 1000 coder », « useradd -u 1000 -g 1000 … coder ») — à suivre si l'image change.
+CODER_UID = CODER_GID = 1000
+DESIGN_WORK = "/work/conception"        # tmpfs, 0755 : `.mcp.json` et `LISEZMOI.md`, sans secret
+DESIGN_RUN = "/run/lab-conception"      # tmpfs, 0700 : le seul emplacement du jeton `abt_` (I2)
+DESIGN_MCP_PATH = "/app-builder-api/api/mcp/"
+SPEC_ID_MAX = 2 ** 63 - 1               # identifiant d'App Builder : un bigint PostgreSQL au plus
+MODE_PROJECT, MODE_DESIGN = "projet", "conception"
+
+
+def valid_spec_id(value) -> bool:
+    """Entier JSON de 1 à 2^63−1 ; ni booléen, ni flottant, ni chaîne."""
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= SPEC_ID_MAX
 
 
 @dataclass
 class Workspace:
     uid: str
-    app: str
-    token_hash: str
+    app: str | None                 # None en conception
+    token_hash: str                 # "" en conception : aucun jeton du moteur n'y est remis
     opened_by: str
     with_github: bool
     with_git_identity: bool = False
     probe_cookie: str = field(default="", repr=False)   # session interne du moteur (sonde de santé)
     opened_at: float = field(default_factory=time.time)
     last_activity: float = field(default_factory=time.time)
+    spec_id: int | None = None      # présent si et seulement si l'espace est en conception
+
+    @property
+    def mode(self) -> str:
+        return MODE_DESIGN if self.spec_id is not None else MODE_PROJECT
 
     def view(self) -> dict:
-        return {"open": True, "app": self.app, "opened_by": self.opened_by,
-                "opened_at": _iso(self.opened_at), "last_activity": _iso(self.last_activity),
-                "github_token": self.with_github, "git_identity": self.with_git_identity}
+        out = {"open": True, "mode": self.mode, "app": self.app}
+        if self.spec_id is not None:
+            out["spec_id"] = self.spec_id
+        out.update({"opened_by": self.opened_by,
+                    "opened_at": _iso(self.opened_at), "last_activity": _iso(self.last_activity),
+                    "github_token": self.with_github, "git_identity": self.with_git_identity})
+        return out
 
 
 def _iso(ts: float) -> str:
@@ -120,7 +161,7 @@ class WorkspaceManager:
             return None
         digest = _h(token)
         for ws in self._ws.values():
-            if secrets.compare_digest(ws.token_hash, digest):
+            if ws.token_hash and secrets.compare_digest(ws.token_hash, digest):
                 return ws.uid, ws.app
         return None
 
@@ -139,7 +180,17 @@ class WorkspaceManager:
         await self._docker("network", "rm", net)
 
     async def reconcile(self) -> None:
-        """Au démarrage : ferme les espaces d'une vie précédente du moteur."""
+        """Au démarrage : ferme les espaces d'une vie précédente du moteur — en projet COMME en
+        conception (question ouverte du §8 du contrat claude-code-app-builder, tranchée : fermer).
+
+        Un espace en conception n'a pas de jeton du moteur, on pourrait donc le « reprendre » par
+        ses étiquettes (`lab.ws.mode`, `lab.ws.spec`). On ne le fait pas : les sessions (cookies)
+        et la sonde de santé sont en mémoire et mortes avec l'ancien moteur, le dev doit de toute
+        façon repasser par lab-admin pour un nouveau ticket — et rouvrir est alors l'affaire de
+        quelques secondes. Fermer garde aussi la règle « un jeton `abt_` par vie de conteneur »
+        sans exception : le jeton remis (tmpfs) disparaît avec le conteneur, et un conteneur dont
+        le moteur ne sait plus rien (ni `opened_by`, ni `opened_at`, ni l'inactivité) ne reste pas
+        en marche hors de toute surveillance. Le filtre `lab.ws=<préfixe>` couvre les deux modes."""
         if self._reconciled:
             return
         self._reconciled = True
@@ -160,7 +211,7 @@ class WorkspaceManager:
                    author: tuple[str, str] | None = None, target: str = "editor") -> dict:
         """Ouvre (ou rejoint) l'espace de `owner` sur `app` ; rend l'URL à ticket de la cible
         demandée (éditeur ou conversation — le même espace, la même session)."""
-        sub, params = TARGETS[target]
+        sub, _ = TARGETS[target]
         async with self._lock:
             await self.reconcile()
             current = self._ws.get(owner)
@@ -187,7 +238,7 @@ class WorkspaceManager:
                 await self._wait_ready(current, sub)
             ticket = self.access.ticket("ws", viewer, owner)
             self._start_reaper()
-            return {"url": f"{self.url(owner)}{sub}?{urlencode({**params, 'ticket': ticket})}",
+            return {"url": target_url(self.url(owner), target, ticket),
                     "uid": owner, "app": app, "target": target,
                     "reused": reused, "ticket_expires_in": TICKET_TTL, "workspace": current.view()}
 
@@ -198,9 +249,82 @@ class WorkspaceManager:
         if not os.path.isdir(clone):
             raise LabError("unavailable", f"Clone de travail absent pour « {app} » (work-clone.sh n'a rien produit).")
         os.makedirs(home, mode=0o700, exist_ok=True)
-        name, net = self.container(owner), self.network(owner)
         token = WS_TOKEN_PREFIX + secrets.token_urlsafe(32)   # 256 bits
+        env = {"LAB_MCP_URL": cfg.public_url, "LAB_MCP_TOKEN": token, "LAB_APP": app, "LAB_UID": owner,
+               "GH_TOKEN": gh_token, "LAB_WS_MODE": MODE_PROJECT}
+        if author:
+            # Auteur des commits (I7) : le compte GitHub du propriétaire, connu en même temps que
+            # son jeton. Sans jeton, pas d'identité : rien n'est inventé.
+            env["LAB_GIT_AUTHOR_NAME"], env["LAB_GIT_AUTHOR_EMAIL"] = author
+        await self._launch(owner, labels=[f"lab.ws.app={app}"],
+                           # Deux montages, et rien d'autre : le projet et la maison du dev.
+                           mounts=["-v", f"{clone}:/work/{app}", "-v", f"{home}:/home/coder"], env=env)
+        ws = Workspace(uid=owner, app=app, token_hash=_h(token), opened_by=viewer, with_github=bool(gh_token),
+                       with_git_identity=bool(author),
+                       # Session interne : le moteur n'est sur aucun réseau d'espace, il sonde
+                       # l'éditeur PAR la passerelle. Elle ne compte jamais comme une activité du dev.
+                       probe_cookie=self.access.engine_session("ws", owner))
+        self._ws[owner] = ws
+        return ws
 
+    def design_spec(self, owner: str, spec_id: int) -> tuple[list[str], list[str], dict[str, str]]:
+        """Étiquettes, montages et environnement d'un espace en conception (I1), EXACTEMENT :
+        la maison et deux tmpfs ; quatre variables, aucun secret. Ni `LAB_MCP_TOKEN`, ni
+        `LAB_MCP_URL`, ni `GH_TOKEN`, ni `LAB_APP`, ni identité git."""
+        if not valid_spec_id(spec_id):
+            raise LabError("invalid", "spec_id doit être un entier ≥ 1.", field="spec_id")
+        owner_opts = f"uid={CODER_UID},gid={CODER_GID}"
+        labels = [f"lab.ws.mode={MODE_DESIGN}", f"lab.ws.spec={spec_id}"]
+        mounts = ["-v", f"{self.home(owner)}:/home/coder",
+                  "--tmpfs", f"{DESIGN_WORK}:rw,nosuid,nodev,exec,size=64m,{owner_opts},mode=0755",
+                  "--tmpfs", f"{DESIGN_RUN}:rw,nosuid,nodev,noexec,size=1m,{owner_opts},mode=0700"]
+        env = {"LAB_UID": owner, "LAB_WS_MODE": MODE_DESIGN, "LAB_DESIGN_SPEC_ID": str(spec_id),
+               "LAB_APP_BUILDER_MCP_URL": self.cfg.public_origin + DESIGN_MCP_PATH}
+        return labels, mounts, env
+
+    async def _start_design(self, owner: str, spec_id: int, viewer: str) -> Workspace:
+        labels, mounts, env = self.design_spec(owner, spec_id)
+        os.makedirs(self.home(owner), mode=0o700, exist_ok=True)
+        await self._launch(owner, labels=labels, mounts=mounts, env=env)
+        ws = Workspace(uid=owner, app=None, token_hash="", opened_by=viewer, with_github=False,
+                       with_git_identity=False, spec_id=spec_id,
+                       probe_cookie=self.access.engine_session("ws", owner))
+        self._ws[owner] = ws
+        return ws
+
+    def run_args(self, owner: str, labels: list[str], mounts: list[str], env_keys: list[str]) -> list[str]:
+        """La ligne `docker run` d'un espace, commune aux deux modes ; seuls changent les
+        étiquettes propres au mode, les montages et la LISTE des variables (leurs valeurs ne
+        passent jamais sur la ligne de commande)."""
+        cfg = self.cfg
+        name, net = self.container(owner), self.network(owner)
+        args = ["run", "-d", "--name", name, "--hostname", name, "--restart", "no",
+                "--label", f"lab.ws={cfg.ws_prefix}"]
+        for label in labels:
+            args += ["--label", label]
+        args += [
+            "--network", net,
+            # Enfermement (I3) : ni socket Docker, ni privilège, ni capacité.
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--memory", cfg.ws_memory, "--memory-swap", cfg.ws_memory,
+            "--cpus", cfg.ws_cpus, "--pids-limit", str(cfg.ws_pids),
+            *mounts,
+        ]
+        # Valeurs lues dans l'environnement du client docker : jamais sur
+        # sa ligne de commande (lisible par `ps`), jamais sur disque.
+        for key in env_keys:
+            args += ["-e", key]
+        if cfg.ws_public_via_host:
+            # L'URL publique du lab, jointe par l'hôte (edge-router) : ne dépend
+            # pas du NAT en épingle de la box.
+            args += ["--add-host", f"{cfg.domain}:host-gateway"]
+        args.append(cfg.ws_image)
+        return args
+
+    async def _launch(self, owner: str, labels: list[str], mounts: list[str], env: dict[str, str]) -> None:
+        """Réseau propre, conteneur, raccordement de la passerelle — les deux modes."""
+        cfg = self.cfg
+        net = self.network(owner)
         # Pare-feu des ponts d'espace (I3 v7) : vérifié AVANT chaque ouverture. S'il ne peut pas
         # être posé, l'espace n'est pas ouvert — il joindrait les ports de l'hôte.
         await self.firewall.ensure()
@@ -210,34 +334,7 @@ class WorkspaceManager:
                                           "-o", f"com.docker.network.bridge.name={bridge}", net)
         if code != 0:
             raise LabError("failed", f"Création du réseau de l'espace impossible : {err.strip()[-200:]}")
-        args = [
-            "run", "-d", "--name", name, "--hostname", name, "--restart", "no",
-            "--label", f"lab.ws={cfg.ws_prefix}", "--label", f"lab.ws.app={app}",
-            "--network", net,
-            # Enfermement (I3) : ni socket Docker, ni privilège, ni capacité.
-            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--memory", cfg.ws_memory, "--memory-swap", cfg.ws_memory,
-            "--cpus", cfg.ws_cpus, "--pids-limit", str(cfg.ws_pids),
-            # Deux montages, et rien d'autre : le projet et la maison du dev.
-            "-v", f"{clone}:/work/{app}", "-v", f"{home}:/home/coder",
-            # Valeurs lues dans l'environnement du client docker : jamais sur
-            # sa ligne de commande (lisible par `ps`), jamais sur disque.
-            "-e", "LAB_MCP_URL", "-e", "LAB_MCP_TOKEN", "-e", "LAB_APP", "-e", "LAB_UID", "-e", "GH_TOKEN",
-        ]
-        if author:
-            # Auteur des commits (I7) : le compte GitHub du propriétaire, connu en même temps que
-            # son jeton. Sans jeton, pas d'identité : rien n'est inventé.
-            args += ["-e", "LAB_GIT_AUTHOR_NAME", "-e", "LAB_GIT_AUTHOR_EMAIL"]
-        if cfg.ws_public_via_host:
-            # L'URL publique du lab, jointe par l'hôte (edge-router) : ne dépend
-            # pas du NAT en épingle de la box.
-            args += ["--add-host", f"{cfg.domain}:host-gateway"]
-        args.append(cfg.ws_image)
-        env = {"LAB_MCP_URL": cfg.public_url, "LAB_MCP_TOKEN": token, "LAB_APP": app, "LAB_UID": owner,
-               "GH_TOKEN": gh_token}
-        if author:
-            env["LAB_GIT_AUTHOR_NAME"], env["LAB_GIT_AUTHOR_EMAIL"] = author
-        code, _, err = await self._docker(*args, env=env, timeout=120)
+        code, _, err = await self._docker(*self.run_args(owner, labels, mounts, list(env)), env=env, timeout=120)
         if code != 0:
             await self._remove(owner)
             raise LabError("failed", f"Démarrage de l'espace impossible : {err.strip()[-300:]}")
@@ -245,13 +342,49 @@ class WorkspaceManager:
         if code != 0:
             await self._remove(owner)
             raise LabError("unavailable", f"Passerelle des espaces ({cfg.ws_gateway}) injoignable : {err.strip()[-200:]}")
-        ws = Workspace(uid=owner, app=app, token_hash=_h(token), opened_by=viewer, with_github=bool(gh_token),
-                       with_git_identity=bool(author),
-                       # Session interne : le moteur n'est sur aucun réseau d'espace, il sonde
-                       # l'éditeur PAR la passerelle. Elle ne compte jamais comme une activité du dev.
-                       probe_cookie=self.access.engine_session("ws", owner))
-        self._ws[owner] = ws
-        return ws
+
+    # ── mode conception (I1) ────────────────────────────────────────────────
+    async def open_design(self, owner: str, spec_id: int) -> dict:
+        """Ouvre l'espace de `owner` en conception sur `spec_id` (étiquette, jamais vérifiée auprès
+        d'App Builder). Projet ouvert, ou conception sur une autre spec : fermé puis rouvert. Même
+        spec : réutilisé, avec un nouveau ticket. Rend l'URL de VS Code, une fois l'éditeur ET le
+        service `:8090` prêts — le récepteur du jeton d'App Builder (I2) est ce service. L'URL est
+        celle de la cible « conversation » (contrat v3) : VS Code en disposition conversation."""
+        if not valid_spec_id(spec_id):
+            raise LabError("invalid", "spec_id doit être un entier ≥ 1.", field="spec_id")
+        async with self._lock:
+            await self.reconcile()
+            current = self._ws.get(owner)
+            if current and current.spec_id != spec_id:
+                await self._close_locked(owner)
+                current = None
+            if not current:
+                if len(self._ws) >= self.cfg.ws_max:
+                    raise LabError(
+                        "workspace_limit",
+                        f"{len(self._ws)} espaces de travail sont déjà ouverts sur le lab (maximum "
+                        f"{self.cfg.ws_max}). Réessayez quand l'un d'eux sera fermé (arrêt automatique après "
+                        f"{self.cfg.ws_idle_min:g} min sans activité).",
+                        open=len(self._ws), max=self.cfg.ws_max,
+                    )
+                current = await self._start_design(owner, spec_id, owner)
+            # Les deux services, dans UNE limite commune (celle de l'ouverture d'un projet). Passé ce
+            # délai, l'URL est rendue quand même, comme pour un projet.
+            deadline = time.time() + READY_TIMEOUT
+            for sub in ("", CHAT):
+                await self._wait_ready(current, sub, timeout=max(0.0, deadline - time.time()))
+            ticket = self.access.ticket("ws", owner, owner)
+            self._start_reaper()
+            return {"url": target_url(self.url(owner), "conversation", ticket), "target": "conversation",
+                    "workspace": current.view()}
+
+    async def close_design(self, uid: str) -> bool:
+        """Ferme l'espace de `uid` s'il est en conception ; ne touche jamais un espace en projet."""
+        async with self._lock:
+            current = self._ws.get(uid)
+            if current is None or current.mode != MODE_DESIGN:
+                return False
+            return await self._close_locked(uid)
 
     async def _probe(self, ws: Workspace, path: str, timeout: float = 3) -> httpx.Response | None:
         try:

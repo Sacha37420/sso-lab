@@ -235,15 +235,15 @@ else:
 
 title("1. Ouverture d'une conversation (I3) — route réelle du moteur")
 t0 = time.time()
-code, out = api("alice", "POST", "/projects/zzapp/workspace", {"target": "chat-claude"})
-check(code == 200 and out.get("target") == "chat-claude" and out.get("reused") is False, "POST …/workspace {target: chat-claude} → 200", out)
+code, out = api("alice", "POST", "/projects/zzapp/workspace", {"target": "chat-vibe"})
+check(code == 200 and out.get("target") == "chat-vibe" and out.get("reused") is False, "POST …/workspace {target: chat-vibe} → 200", out)
 u = urlsplit(out["url"])
-check((u.scheme, u.netloc, u.path) == ("https", DOMAIN, "/ws/alice/_chat/") and u.query.startswith("agent=claude&ticket="),
-      "url = https://<DOMAIN>/ws/alice/_chat/?agent=claude&ticket=…", out["url"][:60])
+check((u.scheme, u.netloc, u.path) == ("https", DOMAIN, "/ws/alice/_chat/") and u.query.startswith("agent=vibe&ticket="),
+      "url = https://<DOMAIN>/ws/alice/_chat/?agent=vibe&ticket=…", out["url"][:60])
 check(time.time() - t0 < 10, "le service répondant, l'ouverture n'attend pas", f"{time.time() - t0:.1f} s")
 code, bad = api("alice", "POST", "/projects/zzapp/workspace", {"target": "terminal"})
 check(code == 400 and bad.get("error") == "invalid" and bad.get("field") == "target", "cible inconnue → 400 invalid, field: target", bad)
-code, bad = api("alice", "POST", "/projects/zzbob/workspace", {"target": "chat-claude"})
+code, bad = api("alice", "POST", "/projects/zzbob/workspace", {"target": "chat-vibe"})
 check(code == 404, "conversation sur le projet d'un autre → 404, comme l'éditeur", bad)
 
 title("2. Sans session : refus, sur tout ce qui est sous _chat")
@@ -252,9 +252,9 @@ check(raw("/ws/alice/_chat/healthz")[0] == 401, "GET …/_chat/healthz sans cook
 check(raw("/ws/alice/_chat/activity")[0] == 401, "GET …/_chat/activity sans cookie → 401")
 check(raw("/ws/alice/_chat/ws", upgrade=True, origin=f"https://{DOMAIN}")[0] == 401, "WebSocket …/_chat/ws sans cookie → 401")
 check(raw("/ws/alice/_chat/", method="POST", body=b"{}")[0] == 401, "POST …/_chat/ sans cookie → 401")
-check(raw("/ws/alice/_chat/?agent=claude&ticket=" + "A" * 43)[0] == 401, "ticket inventé → 401")
-r = raw("/ws/alice/_chat?agent=claude&ticket=TTT")
-check(r[0] == 308 and r[1].get("location") == "/ws/alice/_chat/?agent=claude&ticket=TTT",
+check(raw("/ws/alice/_chat/?agent=vibe&ticket=" + "A" * 43)[0] == 401, "ticket inventé → 401")
+r = raw("/ws/alice/_chat?agent=vibe&ticket=TTT")
+check(r[0] == 308 and r[1].get("location") == "/ws/alice/_chat/?agent=vibe&ticket=TTT",
       "/ws/alice/_chat sans barre → 308, paramètres conservés", r[1].get("location"))
 r = raw("/ws/alice/_chat")
 check(r[0] == 308 and r[1].get("location") == "/ws/alice/_chat/", "/ws/alice/_chat sans paramètre → 308 vers …/_chat/", r[1].get("location"))
@@ -263,7 +263,7 @@ title("3. Échange du ticket : `agent` conservé, cookie limité à /ws/<uid>/")
 u = urlsplit(out["url"])
 status, headers, _ = raw(f"{u.path}?{u.query}")
 setc = headers.get("set-cookie", "")
-check(status == 302 and headers.get("location") == "/ws/alice/_chat/?agent=claude", "302 vers /ws/alice/_chat/?agent=claude", headers.get("location"))
+check(status == 302 and headers.get("location") == "/ws/alice/_chat/?agent=vibe", "302 vers /ws/alice/_chat/?agent=vibe", headers.get("location"))
 attrs = [p.strip() for p in setc.split(";")]
 check(attrs[0].startswith("lab_ws_alice=") and "Path=/ws/alice/" in attrs and "HttpOnly" in attrs and "Secure" in attrs
       and "SameSite=Lax" in attrs, "Set-Cookie lab_ws_alice ; Path=/ws/alice/ ; HttpOnly ; Secure ; SameSite=Lax", attrs[1:])
@@ -271,10 +271,10 @@ ALICE = attrs[0]
 check(raw(f"{u.path}?{u.query}")[0] == 401, "le même ticket rejoué → 401")
 
 title("4. Relais HTTP de _chat vers le service de conversation (:8090), préfixe retiré")
-r = raw("/ws/alice/_chat/?agent=claude", ALICE)
+r = raw("/ws/alice/_chat/?agent=vibe", ALICE)
 s = seen(r)
-check(r[0] == 200 and (s.get("qui"), s.get("service"), s.get("chemin"), s.get("agent")) == ("alice", "chat", "/?agent=claude", "claude"),
-      "GET /ws/alice/_chat/?agent=claude → service de conversation d'alice, chemin « /?agent=claude »", s)
+check(r[0] == 200 and (s.get("qui"), s.get("service"), s.get("chemin"), s.get("agent")) == ("alice", "chat", "/?agent=vibe", "vibe"),
+      "GET /ws/alice/_chat/?agent=vibe → service de conversation d'alice, chemin « /?agent=vibe »", s)
 check(s.get("host") == DOMAIN and s.get("x_forwarded_host") == DOMAIN, "hôte public transmis inchangé (Host et X-Forwarded-Host)", s)
 s = seen(raw("/ws/alice/_chat/a/b.js?x=1&y=2", ALICE))
 check((s.get("service"), s.get("chemin")) == ("chat", "/a/b.js?x=1&y=2"), "chemin profond et paramètres relayés tels quels", s)
@@ -319,7 +319,21 @@ check((s.get("service"), s.get("agent")) == ("chat", "vibe"), "la session ouvert
 code, vb = api("alice", "POST", "/projects/zzapp/workspace", {"target": "chat-vibe"})
 status, loc, _ = exchange(vb["url"])
 check(vb["reused"] is True and (status, loc) == (302, "/ws/alice/_chat/?agent=vibe"), "chat-vibe : 302 vers /ws/alice/_chat/?agent=vibe", loc)
-check(DOCKER_CALLS.count("run -d --name") == 1, "un seul conteneur démarré pour les trois ouvertures d'alice", DOCKER_CALLS)
+# Contrat claude-code-app-builder v3 : cible « conversation » (VS Code, disposition conversation) ;
+# « chat-claude » supprimée.
+code, cv = api("alice", "POST", "/projects/zzapp/workspace", {"target": "conversation"})
+check(code == 200 and cv["target"] == "conversation" and cv["reused"] is True
+      and cv["url"].startswith(f"https://{DOMAIN}/ws/alice/?workspace=/tmp/lab-ws/conversation.code-workspace&ticket="),
+      "conversation : url = https://<DOMAIN>/ws/alice/?workspace=/tmp/lab-ws/conversation.code-workspace&ticket=…", cv.get("url", "")[:90])
+status, loc, cookie3 = exchange(cv["url"])
+check(status == 302 and loc == "/ws/alice/?workspace=%2Ftmp%2Flab-ws%2Fconversation.code-workspace"
+      and cookie3.startswith("lab_ws_alice="), "conversation : 302, paramètre `workspace` conservé à l'échange du ticket", loc)
+s = seen(raw(loc, cookie3))
+check((s.get("service"), s.get("chemin")) == ("editor", "/?workspace=%2Ftmp%2Flab-ws%2Fconversation.code-workspace"),
+      "… et l'éditeur (:8080) reçoit `workspace` tel quel", s)
+code, bad = api("alice", "POST", "/projects/zzapp/workspace", {"target": "chat-claude"})
+check(code == 400 and bad.get("field") == "target", "chat-claude : supprimée → 400 invalid, field: target", bad)
+check(DOCKER_CALLS.count("run -d --name") == 1, "un seul conteneur démarré pour les quatre ouvertures d'alice", DOCKER_CALLS)
 
 title("7. Le cookie d'un autre uid est refusé")
 code, bo = api("bob", "POST", "/projects/zzbob/workspace")
@@ -329,12 +343,12 @@ check(seen(raw("/ws/bob/", BOB)).get("qui") == "bob", "bob entre chez lui")
 bob_as_alice = BOB.replace("lab_ws_bob=", "lab_ws_alice=")
 for label, cookie in (("cookie de bob", BOB), ("valeur du cookie de bob sous le nom d'alice", bob_as_alice),
                       ("les deux cookies de bob", f"{BOB}; {bob_as_alice}")):
-    check(raw("/ws/alice/_chat/?agent=claude", cookie)[0] == 401, f"{label} sur /ws/alice/_chat/ → 401")
+    check(raw("/ws/alice/_chat/?agent=vibe", cookie)[0] == 401, f"{label} sur /ws/alice/_chat/ → 401")
     check(raw("/ws/alice/_chat/ws", cookie, upgrade=True, origin=f"https://{DOMAIN}")[0] == 401, f"{label} sur le WebSocket d'alice → 401")
     check(raw("/ws/alice/", cookie)[0] == 401, f"{label} sur l'éditeur d'alice → 401")
 code, bo2 = api("bob", "POST", "/projects/zzbob/workspace")
 ticket_bob = urlsplit(bo2["url"]).query.split("ticket=")[1]
-check(raw(f"/ws/alice/_chat/?agent=claude&ticket={ticket_bob}")[0] == 401, "ticket de bob présenté sur la conversation d'alice → 401")
+check(raw(f"/ws/alice/_chat/?agent=vibe&ticket={ticket_bob}")[0] == 401, "ticket de bob présenté sur la conversation d'alice → 401")
 check(raw("/ws/bob/_chat/", ALICE)[0] == 401, "cookie d'alice sur /ws/bob/_chat/ → 401")
 check(raw("/ws/zzz/_chat/", ALICE)[0] == 401, "espace inexistant → 401")
 check(raw("/ws/Alice/_chat/", ALICE)[0] == 404, "uid mal formé → 404, sans question au moteur ni relais")
@@ -372,7 +386,7 @@ s = seen(raw(loc, CAROL))
 check(status == 302 and (s.get("qui"), s.get("service"), s.get("agent")) == ("carol", "chat", "vibe"),
       "la première page répond aussitôt (pas de 502)", s)
 t0 = time.time()
-code, bv = api("bob", "POST", "/projects/zzbob/workspace", {"target": "chat-claude"})
+code, bv = api("bob", "POST", "/projects/zzbob/workspace", {"target": "chat-vibe"})
 took = time.time() - t0
 check(code == 200 and bv["reused"] is True and 24 <= took <= 32,
       f"espace SANS service de conversation (image ancienne) : 200 après la limite de 25 s, pas d'erreur ({took:.1f} s)", (code, took))
