@@ -161,7 +161,7 @@ def p_control():
     code, data = js('GET', f'{AUTH}/v1/paths', basic=A)
     names = sorted(i['path'] for i in (data or {}).get('items', []))
     check('C5', 'appa ne liste que ses chemins', code == 200 and names == [
-        'appa/cam', 'appa/short', 'speaker/hp-mixeur', 'speaker/hp-sortie', 'speaker/hp-test',
+        'appa/cam', 'appa/short', 'speaker/hp-mixeur', 'speaker/hp-sonde', 'speaker/hp-sortie', 'speaker/hp-test',
         'webcam/audio', 'webcam/av', 'webcam/video'], f'{code} {names}')
     code, data = js('GET', f'{AUTH}/v1/paths', basic=B)
     names = sorted(i['path'] for i in (data or {}).get('items', []))
@@ -401,7 +401,7 @@ CAM1 = 'usb-1b3f-0001-ssn01abtouchtmppwned'   # numéro de série hostile, rédu
 CAM2 = 'usb-1b3f-0002-p9-2'                    # sans numéro de série, sans micro
 CAM3 = 'usb-1b3f-0003-p9-3'
 LEGACY = 'webcam-ancienne'
-SPEAKERS = ['hp-mixeur', 'hp-sortie', 'hp-test']
+SPEAKERS = ['hp-mixeur', 'hp-sonde', 'hp-sortie', 'hp-test']
 FIELDS = {'id', 'kind', 'model', 'vendor_id', 'product_id', 'serial', 'usb_port', 'has_audio', 'connected',
           'state', 'record', 'first_seen', 'last_seen', 'paths'}
 ISO = re.compile(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$')
@@ -637,12 +637,13 @@ def spk(creds=A):
 
 
 def p_hp_start():
-    want = {'hp-test': 'idle', 'hp-mixeur': 'error', 'hp-sortie': 'error'}
+    want = {'hp-test': 'idle', 'hp-mixeur': 'error', 'hp-sortie': 'error', 'hp-sonde': 'idle'}
     st = wait_for(lambda: (lambda d: {k: v['state'] for k, v in d.items()} == want and d)(spk()), 30)
     d = st or spk()
     hp = d.get(HP, {})
-    check('HP1', 'haut-parleur dans /v1/devices : forme I1 (kind speaker, chemins av/video/audio null, talk speaker/<id>, jamais enregistré)',
-          set(hp) == FIELDS and hp['kind'] == 'speaker' and hp['model'] == 'Haut-parleur de test'
+    check('HP1', 'haut-parleur dans /v1/devices : forme I1 (kind speaker, chemins av/video/audio null, talk speaker/<id>, jamais enregistré ; loop null tant qu\'aucune boucle n\'a été posée)',
+          set(hp) == FIELDS | {'output', 'loop'} and hp['loop'] is None
+          and hp['kind'] == 'speaker' and hp['model'] == 'Haut-parleur de test'
           and (hp['vendor_id'], hp['product_id'], hp['serial'], hp['usb_port']) == ('', '', '', '')
           and hp['has_audio'] is False and hp['connected'] is True and hp['record'] is False
           and ISO.match(hp['first_seen']) and ISO.match(hp['last_seen'])
@@ -652,6 +653,14 @@ def p_hp_start():
           bool(st) and 'error_detail' not in hp and m.get('connected') is True and o.get('connected') is True
           and 'mixeur' in m.get('error_detail', '') and 'Sortie ALSA' in o.get('error_detail', ''),
           json.dumps({k: (v['state'], v.get('error_detail', '')[:40]) for k, v in d.items()}, ensure_ascii=False))
+    nulls = {'plugged': None, 'volume_pct': None, 'muted': None, 'auto_muted_by': None, 'audible': False, 'min_volume_pct': 20}
+    o_t, o_m, o_s = hp.get('output', {}), m.get('output', {}), o.get('output', {})
+    check('HP31', 'output (v2) sans lecture possible : pas de mixeur (hp-test, hp-sortie) ⇒ tout nul, checked_at null ; '
+          'carte absente (hp-mixeur) ⇒ tout nul mais lecture datée ; jamais audible',
+          all(set(x) == OUTPUT_FIELDS for x in (o_t, o_m, o_s))
+          and all({k: x[k] for k in nulls} == nulls for x in (o_t, o_m, o_s))
+          and o_t['checked_at'] is None and o_s['checked_at'] is None and ISO.match(o_m.get('checked_at') or ''),
+          json.dumps({'hp-test': o_t, 'hp-mixeur': o_m}))
     code_l, data_l = devs(B)
     code_g, data_g = dev(HP, B)
     code_p, _ = path_of(B, TALK)
@@ -795,6 +804,224 @@ def p_hp_offline():
     check('HP22', 'capture arrêtée : les haut-parleurs passent « offline » (connected false) en moins de 20 s',
           bool(st) and hp.get('connected') is False and ISO.match(hp.get('last_seen', '')),
           json.dumps({k: v['state'] for k, v in spk().items()}))
+    o = (st or spk()).get(SONDE, {}).get('output', {})
+    age = _age(o.get('checked_at'))
+    check('HP42', 'offline : output = dernière valeur connue (branché, 80 %) avec son checked_at ancien, et audible false',
+          (o.get('plugged'), o.get('volume_pct'), o.get('muted'), o.get('auto_muted_by'), o.get('audible')) == (True, 80, False, None, False)
+          and age is not None and age >= 3, f'{json.dumps(o)} (âge {age} s)')
+
+
+# ── État de la sortie (contrat haut-parleur v2, I1 v2) : faux mixeur posé par verify/fakemixer.py ──
+SONDE = 'hp-sonde'
+OUTPUT_FIELDS = {'plugged', 'volume_pct', 'muted', 'auto_muted_by', 'audible', 'min_volume_pct', 'checked_at'}
+# scénario → (id, ce qui est prouvé, (plugged, volume_pct, muted, auto_muted_by, audible))
+OUT_CASES = {
+    'audible':    ('HP32', 'prise branchée, Master 70/87 et Line Out 87/87, rien de coupé ⇒ 80 %, audible',
+                   (True, 80, False, None, True)),
+    'unplugged':  ('HP33', 'prise débranchée ⇒ plugged false, audible false', (False, 80, False, None, False)),
+    'low':        ('HP34', 'volume sous le seuil (Master 10/87 = 11 % < 20) ⇒ audible false', (True, 11, False, None, False)),
+    'muted':      ('HP35', 'un canal du switch Line Out à off ⇒ muted true, audible false', (True, 80, True, None, False)),
+    'automute':   ('HP36', 'casque en façade et Auto-Mute Mode = Line Out+Speaker ⇒ auto_muted_by « Front Headphone Jack », audible false',
+                   (True, 80, False, 'Front Headphone Jack', False)),
+    'disabled':   ('HP37', 'casque en façade mais Auto-Mute Mode = Disabled ⇒ pas de coupure, audible', (True, 80, False, None, True)),
+    'unreadable': ('HP38', 'contrôle Line Out illisible (absent) ⇒ volume_pct et muted null, audible false, état toujours idle',
+                   (True, None, None, None, False)),
+    'fail':       ('HP39', 'lecture du mixeur en échec (amixer) ⇒ tout null, audible false, état toujours idle (pas error)',
+                   (None, None, None, None, False)),
+    'real':       ('HP40', 'relevé réel de la carte PCH du 2026-11-26 ⇒ débranché, 80 %, coupé par le casque, non audible',
+                   (False, 80, False, 'Front Headphone Jack', False)),
+}
+
+
+def _age(stamp):
+    from datetime import datetime
+    try:
+        return round(time.time() - datetime.fromisoformat(stamp).timestamp(), 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def _out_tuple(o):
+    return (o.get('plugged'), o.get('volume_pct'), o.get('muted'), o.get('auto_muted_by'), o.get('audible'))
+
+
+def _hp_out(name):
+    ident, text, want = OUT_CASES[name]
+    seen = {'n': 0}
+
+    def good():
+        item = spk().get(SONDE, {})
+        o = item.get('output', {})
+        seen['item'] = item
+        return _out_tuple(o) == want and item.get('state') == 'idle' and item.get('connected') is True and item
+    item = wait_for(good, 15, 0.5) or seen.get('item') or {}
+    o = item.get('output', {})
+    age = _age(o.get('checked_at'))
+    check(ident, text, _out_tuple(o) == want and item.get('state') == 'idle' and set(o) == OUTPUT_FIELDS
+          and o.get('min_volume_pct') == 20 and age is not None and age <= 10,
+          f'état {item.get("state")}, output {json.dumps(o, ensure_ascii=False)} (âge {age} s)')
+
+
+for _name in OUT_CASES:
+    if f'p_hp_out_{_name}' not in globals():
+        globals()[f'p_hp_out_{_name}'] = (lambda n: lambda: _hp_out(n))(_name)
+
+
+# ── Boucle imposée (contrat haut-parleur v3, I6 et I1 v3) : faux matériel, aucun son ─────────
+LOOP_URL = f'{AUTH}/v1/speakers/{HP}/loop'
+LOOP_KEYS = {'active', 'state', 'play_count', 'repetitions', 'started_at', 'duration_s', 'error_detail'}
+FX = '/fixture'
+
+
+def fx(name):
+    with open(f'{FX}/{name}', 'rb') as fh:
+        return fh.read()
+
+
+def loop_put(body, ctype='audio/webm', rep=None, creds=A, ident=HP):
+    q = f'?repetitions={rep}' if rep is not None else ''
+    return js('PUT', f'{AUTH}/v1/speakers/{ident}/loop{q}', basic=creds, data=body, ctype=ctype, timeout=40)
+
+
+def loop_del(creds=A, ident=HP):
+    code, _, body, _ = call('DELETE', f'{AUTH}/v1/speakers/{ident}/loop', basic=creds)
+    return code, body
+
+
+def loop_of(creds=A):
+    return (dev(HP, creds)[1] or {}).get('loop')
+
+
+def wait_loop(pred, seconds=30, step=0.3):
+    seen = {}
+
+    def ok():
+        lp = loop_of()
+        seen['lp'] = lp
+        return lp is not None and pred(lp) and lp
+    return wait_for(ok, seconds, step) or seen.get('lp')
+
+
+def p_lp_put():
+    """Fixtures dans /fixture (verify.sh) ; aucune boucle n'a encore été posée."""
+    webm, big = fx('loop-a.webm'), b'\x1a\x45\xdf\xa3' + b'\x00' * (5 * 1024 * 1024 - 3)
+    res = {
+        'rep 0': loop_put(webm, rep=0), 'rep 1001': loop_put(webm, rep=1001), 'rep abc': loop_put(webm, rep='abc'),
+        'audio/mpeg': loop_put(webm, ctype='audio/mpeg'), 'ogg≠webm': loop_put(webm, ctype='audio/ogg'),
+        'sans type': loop_put(webm, ctype=None), '5 Mio + 1': loop_put(big), 'vide': loop_put(b''),
+    }
+    want = {'rep 0': (400, 'bad_repetitions'), 'rep 1001': (400, 'bad_repetitions'), 'rep abc': (400, 'bad_repetitions'),
+            'audio/mpeg': (415, 'unsupported_media'), 'ogg≠webm': (415, 'unsupported_media'),
+            'sans type': (415, 'unsupported_media'), '5 Mio + 1': (413, 'too_large'), 'vide': (400, 'empty_body')}
+    got = {k: (c, (d or {}).get('error')) for k, (c, d) in res.items()}
+    check('LP1', 'I6, contrôles de forme : repetitions hors 1..1000 → 400 bad_repetitions ; type non admis, absent ou contenu ≠ type → 415 ; 5 Mio + 1 octet → 413 too_large ; corps vide → 400 ; rien n\'est posé',
+          got == want and loop_of() is None, json.dumps(got, ensure_ascii=False))
+    c_b, d_b = loop_put(webm, creds=B)
+    c_w, d_w = loop_put(webm, ident=CAM2)
+    c_u, d_u = loop_put(webm, ident='hp-inconnu')
+    c_bd, _ = loop_del(creds=B)
+    check('LP2', 'I6 : autre app (appb) → 404 unknown_device (PUT et DELETE) ; une webcam ou un inconnu → 404 unknown_device',
+          (c_b, c_w, c_u, c_bd) == (404, 404, 404, 404)
+          and all((d or {}).get('error') == 'unknown_device' for d in (d_b, d_w, d_u)) and loop_of() is None,
+          f'appb {c_b}/{c_bd}, webcam {c_w}, inconnu {c_u}')
+    code, lp = loop_put(webm, ctype='audio/webm;codecs=opus', rep=2)
+    check('LP3', 'I6 : PUT accepté → 201 + objet loop (pending, actif, compteur 0, repetitions 2, durée non mesurée)',
+          code == 201 and set(lp or {}) == LOOP_KEYS and (lp['active'], lp['state'], lp['play_count'], lp['repetitions'],
+                                                          lp['duration_s'], lp['error_detail']) == (True, 'pending', 0, 2, None, None)
+          and ISO.match(lp['started_at'] or ''), f'{code} {json.dumps(lp)}')
+    c2, d2 = loop_put(fx('loop-a.mp4'), ctype='audio/mp4')
+    check('LP4', 'I6 : seconde boucle sur le même haut-parleur pendant que la première est active → 409 loop_busy',
+          c2 == 409 and (d2 or {}).get('error') == 'loop_busy', f'{c2} {d2}')
+    g1 = js('GET', LOOP_URL, basic=A)[0]
+    g2 = js('GET', f'{LOOP_URL}/message', basic=A)[0]
+    g3 = js('GET', f'{AUTH}/v1/speakers/{HP}', basic=A)[0]
+    w1 = whep(f'{TALK}/loop', TA)[0]
+    w2 = hls(f'{TALK}/loop', TA)[0]
+    names = [i['path'] for i in (js('GET', f'{AUTH}/v1/paths', basic=A)[1] or {}).get('items', [])]
+    check('LP5', 'aucune route ne relit le message : GET …/loop, …/loop/message, /v1/speakers/<id> → 404 ; WHEP et HLS sur speaker/<id>/loop refusés (chemin non déclaré : MediaMTX répond 4xx/5xx, rien n\'est servi) ; aucun chemin MediaMTX « loop »',
+          (g1, g2, g3) == (404, 404, 404) and all(isinstance(c, int) and c >= 400 for c in (w1, w2))
+          and not any('loop' in n for n in names),
+          f'GET {g1} {g2} {g3}, WHEP {w1}, HLS {w2}, chemins {names}')
+    lp = wait_loop(lambda x: x['state'] == 'playing' and x['play_count'] >= 1, 30)
+    check('LP6', 'le lecteur prend la boucle (playing), mesure le message (≈ 2 s) et le compteur monte après une lecture complète',
+          bool(lp) and lp['state'] == 'playing' and lp['play_count'] == 1 and 1.8 <= (lp['duration_s'] or 0) <= 2.2,
+          json.dumps(lp))
+    lp = wait_loop(lambda x: x['state'] == 'finished', 20)
+    check('LP7', 'repetitions atteint (2) → finished, inactive, play_count 2',
+          bool(lp) and (lp['active'], lp['state'], lp['play_count'], lp['error_detail']) == (False, 'finished', 2, None),
+          json.dumps(lp))
+
+
+def p_lp_stop():
+    code, lp = loop_put(fx('loop-a.mp4'), ctype='audio/mp4')
+    playing = wait_loop(lambda x: x['state'] == 'playing', 20)
+    c1, b1 = loop_del()
+    lp2 = loop_of()
+    c2, b2 = loop_del()
+    check('LP9', 'audio/mp4 sans fin accepté (201, repetitions null) puis joué ; DELETE → 204, stopped et inactif ; second DELETE → 204 (idempotent)',
+          code == 201 and (lp or {}).get('repetitions') is None and bool(playing) and (c1, b1, c2, b2) == (204, b'', 204, b'')
+          and (lp2 or {}).get('state') == 'stopped' and lp2.get('active') is False,
+          f'PUT {code}, joué {bool(playing)}, DELETE {c1} {c2}, ensuite {json.dumps(lp2)}')
+
+
+def p_lp_errors():
+    out = {}
+    for name, ctype, want in (('loop-long.ogg', 'audio/ogg', 'plus long que 120 s'), ('loop-bad.ogg', 'audio/ogg', 'illisible')):
+        code, _ = loop_put(fx(name), ctype=ctype)
+        lp = wait_loop(lambda x: x['state'] == 'error', 30)
+        out[name] = (code, (lp or {}).get('state'), (lp or {}).get('active'), want in ((lp or {}).get('error_detail') or ''))
+    check('LP11', 'message de 125 s → error « plus long que 120 s » ; « OggS » + octets au hasard → error « illisible » ; inactifs',
+          out == {'loop-long.ogg': (201, 'error', False, True), 'loop-bad.ogg': (201, 'error', False, True)},
+          json.dumps(out))
+
+
+def p_lp_susp_start():
+    code, lp = loop_put(fx('loop-s.webm'))
+    lp = wait_loop(lambda x: x['state'] == 'playing', 20)
+    check('LP13', 'boucle sans fin d\'un message de 20 s : en cours (playing)', code == 201 and bool(lp), json.dumps(lp))
+    save(lp_started=(lp or {}).get('started_at'))
+
+
+def p_lp_suspended():
+    """verify.sh vient de lancer une parole WHIP (6 s) pendant la boucle."""
+    both = wait_for(lambda: (lambda lp, st: lp and lp['state'] == 'suspended' and st == 'talking' and (lp, st))(
+        loop_of(), spk().get(HP, {}).get('state')), 20, 0.3)
+    lp, talking = both or (loop_of(), spk().get(HP, {}).get('state'))
+    check('LP14', 'parole WHIP pendant la boucle : boucle suspended (active), le haut-parleur est « talking »',
+          bool(lp) and lp['state'] == 'suspended' and lp['active'] is True and talking == 'talking',
+          f'{json.dumps(lp)} état {talking}')
+    save(lp_count=(lp or {}).get('play_count'))
+
+
+def p_lp_resumed():
+    """La parole est finie."""
+    lp = wait_loop(lambda x: x['state'] == 'playing', 20)
+    check('LP15', 'fin de parole : la boucle reprend (playing), la lecture interrompue n\'est pas comptée',
+          bool(lp) and lp['play_count'] == load().get('lp_count') == 0, f'{json.dumps(lp)} compteur pendant la parole {load().get("lp_count")}')
+
+
+def p_lp_auth_back():
+    """verify.sh a redémarré lab-media-auth."""
+    lp = wait_loop(lambda x: x['state'] == 'playing', 20)
+    check('LP19', 'lab-media-auth redémarré : la boucle active est retrouvée (même started_at, sans fin, toujours playing)',
+          bool(lp) and lp['active'] and lp['started_at'] == load().get('lp_started') and lp['repetitions'] is None,
+          json.dumps(lp))
+
+
+def p_lp_cap_back():
+    """verify.sh a redémarré la capture."""
+    lp = wait_loop(lambda x: x['state'] == 'playing', 30)
+    check('LP20', 'capture redémarrée : la boucle reprend (playing, même started_at)',
+          bool(lp) and lp['active'] and lp['started_at'] == load().get('lp_started'), json.dumps(lp))
+    c, _ = loop_del()
+    lp = loop_of()
+    check('LP22', 'DELETE de la boucle sans fin → 204, stopped', c == 204 and (lp or {}).get('state') == 'stopped',
+          f'{c} {json.dumps(lp)}')
+    # La capture a redémarré : la webcam republie ; sa nouvelle publication est la référence de M30.
+    p2 = wait_for(lambda: (lambda i: i.get('ready') and states().get(CAM2) == 'live' and i)(path_of(A, f'webcam/{CAM2}/av')[1] or {}), 40)
+    check('LP26', 'capture redémarrée pendant la boucle : la webcam capturée republie (live)', bool(p2),
+          json.dumps(states()))
+    save(cam2_ready=(p2 or {}).get('readyTime'))
 
 
 # ── Chemin « publication WebRTC relayée » (registre "whip": true, chantier ecran) ──────────────

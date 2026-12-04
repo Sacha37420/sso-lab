@@ -14,5 +14,8 @@ FROM base AS capture
 # v4l-utils : v4l2-ctl, pour le gain automatique des webcams (capture-one.sh).
 RUN apk add --no-cache 'alsa-utils~1.2.15' 'v4l-utils~1.32'
 COPY capture.sh capture-one.sh speaker-one.sh /opt/lab-media/
+# Point de montage du volume `loops` (lu seulement, ici) : même propriétaire que dans l'image
+# d'auth (10001), pour qu'un volume neuf monté d'abord par la capture reste inscriptible par auth.
+RUN mkdir /loops && chown 10001:10001 /loops && chmod 0750 /loops
 
 FROM base AS media

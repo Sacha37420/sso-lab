@@ -21,9 +21,13 @@
 # Haut-parleurs (chantier haut-parleur) : faux matériel ALSA (verify/asound.test.conf : le lecteur
 # joue dans un fichier, aucune carte son n'est ouverte, aucun son ne sort) ; publication WHIP
 # par ffmpeg à travers le Caddy de test ; latence mesurée de bout en bout (verify/speakerprobe.py).
+# État de la sortie (contrat haut-parleur v2) : faux amixer (verify/fakeamixer.sh) et faux mixeur
+# (verify/fakemixer.py, d'après le relevé réel verify/pch.contents.txt) pour hp-sonde.
+# Boucle imposée (contrat haut-parleur v3) : messages d'essai encodés ici, joués par le lecteur sur
+# le même faux matériel ; parole WHIP pendant la boucle, mesurée par verify/speakerprobe.py sessions.
 # Publication WebRTC relayée (chantier ecran) : appc, URL de hook lue dans le .env de test
 # ("read_hook_env"), chemin appc/a ("whip") ; publication WHIP vidéo réelle (mire H.264).
-# Durée : environ 12 minutes (hôte chargé). Code de sortie : 0 si tout est PASS.
+# Durée : environ 14 minutes (hôte chargé). Code de sortie : 0 si tout est PASS.
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 
@@ -45,7 +49,7 @@ cleanup() {
   [[ -n "$ids" ]] && docker rm -f $ids >/dev/null 2>&1
   [[ -f "$RUN/test.env" ]] && compose down --volumes --remove-orphans >/dev/null 2>&1
   for n in lmt-dev lmt-sso lmt_internal; do docker network rm "$n" >/dev/null 2>&1; done
-  for v in lmt-recordings lmt-fixture lmt_config lmt_state lmt_speakers lmt-fakesys lmt-fakedev lmt-fakesnd lmt-speakerout; do docker volume rm "$v" >/dev/null 2>&1; done
+  for v in lmt-recordings lmt-fixture lmt_config lmt_state lmt_speakers lmt_loops lmt-fakesys lmt-fakedev lmt-fakesnd lmt-speakerout lmt-fakemixer; do docker volume rm "$v" >/dev/null 2>&1; done
   docker image rm lmt-auth lmt-media lmt-capture >/dev/null 2>&1
   rm -rf "$RUN"
 }
@@ -170,6 +174,16 @@ rc=$?
 note "Tests sans réseau (registre, propriété des chemins, décisions du hook)"
 out="$(docker run --rm --name lmt-unit lmt-auth python -m unittest 2>&1 | tail -3)"
 grep -q '^OK' <<<"$out"; expect U1 "tests unitaires de lab-media-auth" "$(tr '\n' ' ' <<<"$out")"
+# Contrat haut-parleur v2 (§9.3) : l'état de la sortie est LU, jamais réglé. Preuve dans les
+# sources : une seule commande amixer qui écrit (sset/cset/set), celle de mixer() du lecteur ;
+# lab-media-auth ne lance aucune commande.
+code_lines() { grep -n -E '\bamixer\b' "$HERE"/mediamtx/*.sh | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#'; }
+w="$(code_lines | grep -E '\b(sset|cset|set)\b' | sed "s#^$HERE/##")"
+rd="$(code_lines | grep -v -E '\b(sset|cset|set)\b' | sed "s#^$HERE/##; s#:[0-9]*:[[:space:]]*#: #")"
+fn="$(awk '/^mixer\(\) \{/{f=1} f&&/amixer/{print "dans mixer()"; exit} /^}/{f=0}' "$HERE/mediamtx/speaker-one.sh")"
+px="$(grep -c -E 'subprocess|os\.system|Popen|os\.exec' "$HERE"/auth/labmediaauth/*.py | awk -F: '{n+=$2} END {print n}')"
+[[ "$(grep -c . <<<"$w")" == 1 && "$w" == mediamtx/speaker-one.sh:*' sset "$MCTL" "${MVOL}%" unmute '* && "$fn" == "dans mixer()" && "$px" == 0 ]]
+expect U2 "aucune écriture nouvelle sur le mixeur : seul mixer() de speaker-one.sh appelle amixer sset ; lab-media-auth ne lance aucune commande" "écriture : ${w%%:*} ($fn) · lecture : $(tr '\n' ' ' <<<"$rd" | cut -c1-90) · commandes dans auth : $px"
 
 # ── 2. Pile de test ──────────────────────────────────────────────────────────
 note "Pile de test (réseaux, source synthétique, apps fictives, lab-media)"
@@ -177,11 +191,15 @@ docker network create --internal lmt-dev >/dev/null
 docker network create lmt-sso >/dev/null
 docker volume create lmt-recordings >/dev/null
 docker volume create lmt-fixture >/dev/null
-for v in lmt-fakesys lmt-fakedev lmt-fakesnd lmt-speakerout; do docker volume create "$v" >/dev/null; done
+for v in lmt-fakesys lmt-fakedev lmt-fakesnd lmt-speakerout lmt-fakemixer; do docker volume create "$v" >/dev/null; done
 # Faux matériel : seul conteneur qui écrit le faux sysfs et crée les faux nœuds (mknod). Il lit
 # aussi ce que joue le faux haut-parleur (lmt-speakerout) et fournit le signal de la mesure de latence.
 docker run -d --name lmt-hw --network none -v "$HERE/verify:/v:ro" -v lmt-fakesys:/fakesys -v lmt-fakedev:/fakedev \
-  -v lmt-fakesnd:/fakesnd -v lmt-speakerout:/speaker-out:ro "$PY_IMG" sleep 3600 >/dev/null
+  -v lmt-fakesnd:/fakesnd -v lmt-speakerout:/speaker-out:ro -v lmt-fakemixer:/fakemixer "$PY_IMG" sleep 3600 >/dev/null
+# Faux mixeur (contrat haut-parleur v2) : posé AVANT la capture, pour que le réglage du démarrage
+# (mixer()) de hp-sonde réussisse du premier coup sur le faux amixer.
+mix() { docker exec lmt-hw python /v/fakemixer.py "$@" >/dev/null; }
+mix audible
 # Le SEUL encodage de la source : 20 s de mire + bip, relus ensuite en copie de flux.
 docker run --rm --name lmt-encode --network none --cpus 1 -v lmt-fixture:/fixture --entrypoint ffmpeg lmt-media \
   -hide_banner -nostdin -loglevel error -f lavfi -i "testsrc2=size=320x240:rate=10" \
@@ -199,7 +217,7 @@ docker run -d --name lmt-caddy --network lmt-sso -e CADDY_INGRESS_NETWORKS=lmt-s
   -v /var/run/docker.sock:/var/run/docker.sock:ro "$CADDY_IMG" >/dev/null
 docker run -d --name lmt-src --network lmt-sso -v "$RUN/src.yml:/mediamtx.yml:ro" "$MTX_IMG" >/dev/null
 docker network connect lmt-dev lmt-src
-docker run -d --name lmt-client --network lmt-dev -v "$HERE/verify:/v:ro" \
+docker run -d --name lmt-client --network lmt-dev -v "$HERE/verify:/v:ro" -v lmt-fixture:/fixture:ro \
   -e AUTH_URL=http://lmt-media-auth:9100 -e CADDY_URL=http://lmt-caddy -e MEDIA_HOST=lmt-media \
   -e A_USER=appa-ctl -e A_PASS="$A_CTL" -e B_USER=appb-ctl -e B_PASS="$B_CTL" \
   -e A_PUB_USER=appa-pub -e A_PUB_PASS="$A_PUB" -e TOKEN_A="$TOKEN_A" -e TOKEN_B="$TOKEN_B" \
@@ -441,6 +459,97 @@ r="$(docker inspect -f '{{.State.Running}} {{.RestartCount}} {{.State.StartedAt}
 [[ "$r" == "true 0 $cap_started0" && -n "$spk_pid0" && "$(ffpids "$CAM2")" == "$spk_pid0" ]]
 expect HP30 "lecteurs en erreur ou en service : la capture n'a pas redémarré, le ffmpeg de la webcam est le même" "$r · pid ${spk_pid0}→ $(ffpids "$CAM2")"
 
+note "Haut-parleurs : état de la sortie (contrat v2) — faux mixeur d'après le relevé réel de la carte PCH"
+for sc in audible unplugged low muted automute disabled unreadable fail real; do mix "$sc"; phase "hp_out_$sc"; done
+r="$(docker exec lmt-media-capture sh -c 'cat /tmp/fakeamixer-writes 2>/dev/null' | sort | uniq -c | sed 's/^ *//' | tr '\n' ' ')"
+[[ "$r" =~ ^[0-9]+\ -q\ -c\ LmtSonde\ sset\ Master\ 80%\ unmute\ $ ]]
+expect HP41 "écritures reçues par le faux mixeur pendant tout l'essai : le seul réglage du démarrage (Master 80 %, unmute), aucune pendant les lectures" "$r"
+
+# ── 6 quater. Boucle imposée (contrat haut-parleur v3) ───────────────────────
+note "Haut-parleurs : boucle imposée (contrat v3) — message, compteur, parole prioritaire (faux matériel, aucun son)"
+lp_files() { docker exec lmt-media-auth sh -c 'ls -A /loops; cat /state/loops' 2>&1 | tr '\n' ' ' | sed 's/ *$//'; }
+# Messages d'essai : un bip de 0,5 s à 600 Hz (repère du DÉBUT du message) puis 1200 Hz.
+docker run --rm --name lmt-loopfx --network none --cpus 1 -v lmt-fixture:/fixture --entrypoint /bin/sh lmt-media -c '
+  set -e; cd /fixture
+  tone() { ffmpeg -nostdin -v error -y -filter_complex "sine=f=600:d=0.5:sample_rate=48000[a];sine=f=1200:d=$1:sample_rate=48000[b];[a][b]concat=n=2:v=0:a=1[o]" \
+             -map "[o]" -c:a libopus -b:a 24k -f webm "$2"; }
+  tone 1.5 loop-a.webm
+  tone 19.5 loop-s.webm
+  ffmpeg -nostdin -v error -y -f lavfi -i "sine=f=600:d=1:sample_rate=48000" -c:a aac -b:a 48k -f mp4 loop-a.mp4
+  ffmpeg -nostdin -v error -y -f lavfi -i "sine=f=600:d=125:sample_rate=48000" -c:a libopus -b:a 8k -f ogg loop-long.ogg
+  { printf OggS; head -c 4000 /dev/urandom; } > loop-bad.ogg'
+rc=$?; r="$(docker exec lmt-client sh -c 'ls /fixture | grep "^loop-" | tr "\n" " "')"
+[[ $rc -eq 0 && "$(wc -w <<<"$r" | tr -d ' ')" == 5 ]]
+expect LP0 "messages d'essai encodés (WebM/Opus 2 s et 20 s, MP4/AAC 1 s, Ogg/Opus 125 s, Ogg illisible), visibles du client" "$r"
+phase lp_put
+r="$(lp_files)"; [[ -z "$r" ]]
+expect LP8 "repetitions atteint : message effacé du volume loops, plan des boucles vide" "loops+plan='${r}'"
+phase lp_stop
+r="$(lp_files)"; [[ -z "$r" ]]
+expect LP10 "DELETE : message effacé du volume loops, plan des boucles vide" "loops+plan='${r}'"
+phase lp_errors
+r="$(lp_files)"; [[ -z "$r" ]]
+expect LP12 "boucle en erreur : message effacé" "loops+plan='${r}'"
+
+# Parole pendant la boucle : ce que joue le faux haut-parleur est découpé en sessions (une par
+# ouverture de la sortie) ; la génération de parole est l'instant (ms) où lab-media-auth l'a autorisée.
+phase lp_susp_start
+sleep 3
+docker exec lmt-hw rm -f /tmp/lp-watch.json
+docker exec -d lmt-hw python /v/speakerprobe.py sessions /speaker-out/hp-test.raw 35 /tmp/lp-watch.json
+sleep 1
+whip_pub lmt-whip4 -re -f lavfi -i "sine=frequency=300:sample_rate=48000" -t 10
+phase lp_suspended
+lp_gen="$(docker exec lmt-media-auth cat /state/talk | awk '$1 == "hp-test" {print $2}')"
+docker wait lmt-whip4 >/dev/null 2>&1
+lp_whip="$(docker logs lmt-whip4 2>&1 | tail -2 | tr '\n' ' ' | cut -c1-160)"; docker rm -f lmt-whip4 >/dev/null 2>&1
+phase lp_resumed
+n=0; while [[ $n -lt 50 ]] && ! docker exec lmt-hw test -s /tmp/lp-watch.json; do sleep 1; n=$((n + 1)); done
+lp_an="$(docker exec lmt-hw cat /tmp/lp-watch.json 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)["sessions"]; g = int(sys.argv[1]) / 1000
+near = lambda hz, f: hz is not None and abs(hz - f) <= f * 0.15
+before = [s for s in d if s["first"] < g and near(s["hz"], 1200)]    # la boucle en cours (prise en route)
+loop = before[-1] if before else None
+talk = next((s for s in d if s["first"] > g and near(s["hz"], 300)), None)
+res = next((s for s in d if talk and s["first"] > talk["first"] and near(s["head_hz"], 600)), None)
+print(json.dumps({"sessions": len(d),
+  "stop_ms": round((loop["last"] - g) * 1000) if loop else None,
+  "loop_hz": [loop["head_hz"], loop["hz"]] if loop else None,
+  "talk": {"start_ms": round((talk["first"] - g) * 1000), "s": talk["seconds"], "hz": talk["hz"]} if talk else None,
+  "silence_ms": round((talk["first"] - loop["last"]) * 1000) if loop and talk else None,
+  "resumed": {"after_talk_ms": round((res["first"] - talk["last"]) * 1000), "head_hz": res["head_hz"]} if res else None}))' "${lp_gen:-0}" 2>&1)"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d["stop_ms"] is not None and -200 <= d["stop_ms"] < 500 else 1)' "$lp_an" 2>/dev/null
+expect LP16 "parole WHIP pendant la boucle : le son de la boucle s'arrête moins de 0,5 s après l'autorisation de la parole (génération de /state/talk → dernière écriture de la boucle dans la sortie)" "$lp_an"
+r="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print("parole", d["talk"], "· silence entre la boucle et la parole", d["silence_ms"], "ms")' "$lp_an" 2>&1)"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); t=d["talk"]; sys.exit(0 if t and t["s"] >= 3 and d["silence_ms"] is not None and d["silence_ms"] > 0 else 1)' "$lp_an" 2>/dev/null
+expect LP17 "la parole est bien jouée (≈ 300 Hz, plusieurs secondes), et seulement APRÈS que la boucle s'est tue (sortie rouverte)" "$r${lp_whip:+ · publieur : $lp_whip}"
+r="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["resumed"])' "$lp_an" 2>&1)"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d["resumed"] else 1)' "$lp_an" 2>/dev/null
+expect LP18 "fin de parole : la boucle rejoue le message depuis son DÉBUT (bip repère de 600 Hz en tête de la session suivante)" "$r"
+
+# Survie aux redémarrages (la boucle sans fin tourne toujours).
+docker restart -t 2 lmt-media-auth >/dev/null
+n=0; until [[ "$(docker inspect -f '{{.State.Health.Status}}' lmt-media-auth)" == healthy || $n -ge 30 ]]; do sleep 1; n=$((n + 1)); done
+phase lp_auth_back
+docker restart -t 5 lmt-media-capture >/dev/null
+phase lp_cap_back
+r="$(docker logs lmt-media-capture 2>&1 | grep 'reprise après relance du lecteur' | tail -1)"
+[[ -n "$r" ]]; expect LP21 "capture redémarrée : le lecteur relancé reprend la génération du plan et son compteur (journal)" "$r"
+r="$(lp_files)"; [[ -z "$r" ]]
+expect LP23 "fin des essais de boucle : volume loops vide, plan vide" "loops+plan='${r}'"
+mnt() { docker inspect -f '{{range .Mounts}}{{if eq .Name "lmt_loops"}}{{.Destination}}:{{.RW}} {{end}}{{end}}' "$1"; }
+r="auth=$(mnt lmt-media-auth)capture=$(mnt lmt-media-capture)media=$(mnt lmt-media)"
+rec="$(docker exec lmt-media sh -c 'ls /recordings; find /recordings -path "*speaker*" -o -path "*loop*"' | tr '\n' ' ')"
+[[ "$r" == "auth=/loops:true capture=/loops:false media=" && "$rec" != *speaker* && "$rec" != *loop* ]]
+expect LP24 "volume loops : lab-media-auth en écriture, capture en lecture, MediaMTX ne le monte pas ; rien sous /recordings" "$r · /recordings : $rec"
+r="$(grep -E '^VOLUMES=' "$ROOT/scripts/backup.sh" 2>&1)"
+[[ "$r" == *lab-media_state* && "$r" != *loops* ]]
+expect LP25 "sauvegarde nocturne (scripts/backup.sh, liste explicite) : lab-media_loops n'y est pas" "$r"
+# La capture a redémarré : le ffmpeg de la webcam suivi par X8 et G4 est le nouveau.
+n=0; until [[ -n "$(ffpids "$CAM2")" || $n -ge 30 ]]; do sleep 1; n=$((n + 1)); done
+pid2="$(ffpids "$CAM2")"
+
 # ── 6 ter. Publication WebRTC relayée (chantier ecran) ───────────────────────
 note "Chemin whip : URL du hook lue dans .env, publication WHIP décidée par le hook de l'app"
 WP_URL="http://lmt-caddy/lab-media-webrtc/appc/a/whip"
@@ -557,6 +666,8 @@ expect J3 "journal de la capture : jamais le mot de passe de publication (masqu�
 expect J2 "journal de MediaMTX : aucun identifiant d'app ni jeton" "$mleak secret(s) d'app ; LAB_MEDIA_HOOK_KEY y apparaît $hookleak fois (limite connue, voir README)"
 
 note "Haut-parleurs : capture arrêtée"
+mix audible        # dernière valeur avant l'arrêt : branché, audible (HP42 : rendue, mais plus audible)
+sleep 3
 docker stop -t 5 lmt-media-capture >/dev/null
 phase hp_offline
 

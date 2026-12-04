@@ -19,7 +19,9 @@ Sous-section "devices.speakers" (chantier haut-parleur) : les haut-parleurs sont
 découverts (une prise jack n'a pas d'identité USB). Chacun a un chemin `speaker/<id>`, sur
 lequel on ne publie qu'en WebRTC (WHIP, décision relayée au hook de l'app) et que seul le
 lecteur interne de la source des webcams lit, en RTSP. Le préfixe `speaker` doit appartenir à
-la même app que `devices.prefix`.
+la même app que `devices.prefix`. Contrat v2 (§9.5) : clés facultatives `jack`, `chain`,
+`auto_mute_by`, `min_volume_pct` (défaut 20), qui disent comment LIRE l'état de la sortie sur la
+carte de `mixer` (devices.py, `speaker_output`) ; aucune n'entraîne d'écriture sur le mixeur.
 
 Clé d'app "read_hook_env": true (chantier ecran, I1) : l'URL du hook n'est pas écrite au
 registre (versionné, public) mais lue dans .env sous LAB_MEDIA_APP_<NOM>_HOOK_URL. Exclusive de
@@ -60,6 +62,12 @@ ALSA_PCM_RE = re.compile(r'^[A-Za-z0-9_:=,.-]{1,64}$')
 ALSA_CARD_RE = re.compile(r'^[A-Za-z0-9_]{1,32}$')        # id de carte (« PCH ») ou numéro
 ALSA_CONTROL_RE = re.compile(r'^[A-Za-z0-9_-]{1,44}$')    # contrôle simple du mixeur, sans espace
 DEFAULT_SPEAKER_VOLUME = 80
+DEFAULT_MIN_VOLUME_PCT = 20
+# Nom de contrôle du mixeur LU (prise, élément de la chaîne) : jamais passé à une commande (la
+# lecture est un `amixer contents` complet, analysé ici), jeu de caractères fermé quand même.
+ALSA_READ_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 _+.-]{0,43}$')
+SPEAKER_KEYS = {'model', 'pcm', 'mixer'}
+SPEAKER_OUTPUT_KEYS = {'jack', 'chain', 'auto_mute_by', 'min_volume_pct'}
 
 
 class RegistryError(ValueError):
@@ -121,6 +129,11 @@ class Speaker:
     model: str
     pcm: str                      # sortie ALSA
     mixer: Mixer | None           # None : le mixeur n'est pas touché
+    # État de la sortie (contrat haut-parleur v2, §9.5) : LU seulement, jamais réglé.
+    jack: str | None = None       # contrôle de prise (iface CARD), ex. « Line Out Jack »
+    chain: tuple[str, ...] = ()   # contrôles de volume traversés, ex. (« Master », « Line Out »)
+    auto_mute_by: tuple[str, ...] = ()   # prises qui coupent celle-ci si « Auto-Mute Mode » ≠ Disabled
+    min_volume_pct: int = DEFAULT_MIN_VOLUME_PCT
 
     @property
     def path(self) -> str:
@@ -458,8 +471,9 @@ def _load_speakers(raw, reg: Registry, prefix: str, legacy) -> dict:
         if (not isinstance(ident, str) or not SPEAKER_ID_RE.match(ident) or ident.startswith('usb-')
                 or ident.startswith('webcam') or (legacy is not None and ident == legacy.id)):
             raise RegistryError(f'{where} : identifiant invalide (^[a-z][a-z0-9-]{{1,40}}$, ni usb-…, ni webcam…)')
-        if not isinstance(item, dict) or set(item) != {'model', 'pcm', 'mixer'}:
-            raise RegistryError(f'{where} : clés attendues model, pcm, mixer')
+        if not isinstance(item, dict) or not SPEAKER_KEYS <= set(item) or set(item) - SPEAKER_KEYS - SPEAKER_OUTPUT_KEYS:
+            raise RegistryError(f'{where} : clés attendues model, pcm, mixer '
+                                '(et, facultatives, jack, chain, auto_mute_by, min_volume_pct)')
         if not isinstance(item['model'], str) or not 0 < len(item['model']) <= 100 or re.search(r'[\x00-\x1f\x7f]', item['model']):
             raise RegistryError(f'{where} : "model" texte de 1 à 100 caractères')
         if not isinstance(item['pcm'], str) or not ALSA_PCM_RE.match(item['pcm']):
@@ -477,8 +491,40 @@ def _load_speakers(raw, reg: Registry, prefix: str, legacy) -> dict:
             if not isinstance(volume, int) or isinstance(volume, bool) or not 0 <= volume <= 100:
                 raise RegistryError(f'{where} : "mixer.volume" entier de 0 à 100')
             mixer = Mixer(card=card, control=control, volume=volume)
-        out[ident] = Speaker(id=ident, model=item['model'], pcm=item['pcm'], mixer=mixer)
+        jack, chain, auto, min_pct = _load_speaker_output(item, mixer, where)
+        out[ident] = Speaker(id=ident, model=item['model'], pcm=item['pcm'], mixer=mixer,
+                             jack=jack, chain=chain, auto_mute_by=auto, min_volume_pct=min_pct)
     return out
+
+
+def _load_speaker_output(item: dict, mixer, where: str):
+    """jack, chain, auto_mute_by, min_volume_pct (contrat v2, §9.5) — tous facultatifs : un champ
+    absent rend la valeur correspondante de `output` nulle, donc `audible: false`."""
+    def name(value, key):
+        if not isinstance(value, str) or not ALSA_READ_NAME_RE.match(value):
+            raise RegistryError(f'{where} : "{key}" nom de contrôle du mixeur ([A-Za-z0-9 _+.-], 44 au plus)')
+        return value
+
+    def names(key, most):
+        raw = item.get(key, [])
+        if not isinstance(raw, list) or len(raw) > most or len(set(raw)) != len(raw):
+            raise RegistryError(f'{where} : "{key}" liste de {most} noms de contrôle au plus, sans doublon')
+        return tuple(name(v, key) for v in raw)
+
+    jack = item.get('jack')
+    if jack is not None:
+        jack = name(jack, 'jack')
+    chain = names('chain', 4)
+    auto = names('auto_mute_by', 6)
+    if jack is not None and jack in auto:
+        raise RegistryError(f'{where} : "auto_mute_by" ne contient pas la prise elle-même')
+    min_pct = item.get('min_volume_pct', DEFAULT_MIN_VOLUME_PCT)
+    if not isinstance(min_pct, int) or isinstance(min_pct, bool) or not 0 <= min_pct <= 100:
+        raise RegistryError(f'{where} : "min_volume_pct" entier de 0 à 100')
+    if mixer is None and (jack is not None or chain or auto):
+        # La carte lue est celle de "mixer" : sans elle, rien à lire.
+        raise RegistryError(f'{where} : "jack", "chain", "auto_mute_by" demandent un "mixer" (la carte lue)')
+    return jack, chain, auto, min_pct
 
 
 def with_paths(base: Registry, extra: dict[str, PathConf], source_paths: frozenset[str]) -> Registry:

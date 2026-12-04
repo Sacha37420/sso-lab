@@ -34,6 +34,11 @@ volumes:
   # Statut des lecteurs de haut-parleur (chantier haut-parleur) : écrit par la capture seule,
   # lu (lecture seule) par lab-media-auth. Rien à sauvegarder : réécrit toutes les 2 s.
   speakers:
+  # Messages des boucles imposées (contrat haut-parleur v3) : UN fichier par haut-parleur, écrit
+  # par lab-media-auth seul, lu (lecture seule) par la capture, effacé dès que la boucle n'est
+  # plus active. NE JAMAIS SAUVEGARDER (scripts/backup.sh : liste VOLUMES explicite, ce volume
+  # n'y est pas) ; aucun autre conteneur ne le monte, MediaMTX non plus (rien sous /recordings).
+  loops:
 
 networks:
   internal:
@@ -65,6 +70,7 @@ services:
       - config:/config
       - state:/state
       - speakers:/speakers:ro
+      - loops:/loops
     # Découverte des webcams : lab-media-auth lit /sys (celui que Docker monte en lecture seule
     # dans tout conteneur). Il n'ouvre aucun périphérique et n'a aucune règle cgroup.
     networks:
@@ -132,7 +138,8 @@ services:
   # leurs micros (un V4L2 ne s'ouvre qu'une fois). Il capture les webcams que lab-media-auth
   # a mises au plan (/state/plan, au plus MEDIA_CAPTURE_MAX), un ffmpeg par webcam. Il joue
   # aussi la parole publiée sur speaker/<id> sur la sortie ALSA déclarée (/state/speakers) : il
-  # est le seul lecteur de ces chemins, et la seule carte son ouverte est la sienne.
+  # est le seul lecteur de ces chemins, et la seule carte son ouverte est la sienne. Et les
+  # boucles imposées (/state/loops, messages dans /loops), sur la même sortie, la parole d'abord.
   # Réseau interne seulement : il ne joint ni les apps ni Caddy, il publie en RTSP vers
   # MediaMTX avec ses propres identifiants.
   capture:
@@ -162,6 +169,9 @@ services:
       MEDIA_CAPTURE_GAMMA: "${MEDIA_CAPTURE_GAMMA:-}"
       # Tampon ALSA des haut-parleurs, en ms (40 à 1000) : la latence ajoutée par la carte.
       MEDIA_SPEAKER_BUFFER_MS: "${MEDIA_SPEAKER_BUFFER_MS:-160}"
+      # Boucle imposée (contrat v3) : silence entre deux lectures du message, en ms (0 à 10000,
+      # par pas de 100).
+      MEDIA_SPEAKER_LOOP_PAUSE_MS: "${MEDIA_SPEAKER_LOOP_PAUSE_MS:-1000}"
       # MEDIA_DEVICE_VIDEO / MEDIA_DEVICE_AUDIO ne sont plus lues (la découverte les remplace) :
       # présentes dans .env, elles sont ignorées.
     # AUCUN `devices:` : il fige major:minor à la création du conteneur, et une ré-énumération
@@ -182,5 +192,6 @@ services:
       - /dev/snd:/dev/snd         # ALSA ne cherche que /dev/snd ; bind = vue live
       - state:/state:ro           # les plans (webcams, haut-parleurs) écrits par lab-media-auth
       - speakers:/speakers        # statut des lecteurs de haut-parleur, lu par lab-media-auth
+      - loops:/loops:ro           # messages des boucles imposées (écrits par lab-media-auth)
     networks:
       internal: {}

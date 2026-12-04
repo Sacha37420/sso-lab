@@ -109,6 +109,7 @@ class Base(unittest.TestCase):
         def changed():
             self.changes += 1
         return D.Manager(self.reg, {'LAB_MEDIA_SYSFS': self.sys.root, 'LAB_MEDIA_STATE_DIR': self.state_dir,
+                                    'LAB_MEDIA_LOOPS_DIR': os.path.join(self.tmp, 'loops'),
                                     'MEDIA_CAPTURE_MAX': '2', **env}, changed, clock=self.clock)
 
     def ticks(self, m, n=2):
@@ -352,11 +353,74 @@ SPK_REG = json.loads(json.dumps(REG))
 SPK_REG['apps']['appa']['prefixes'] = ['appa', 'webcam', 'speaker']
 SPK_REG['devices']['speakers'] = {
     'hp-jack': {'model': 'Haut-parleur (prise jack)', 'pcm': 'plughw:CARD=PCH,DEV=0',
-                'mixer': {'card': 'PCH'}},
+                'mixer': {'card': 'PCH'}, 'jack': 'Line Out Jack', 'chain': ['Master', 'Line Out'],
+                'auto_mute_by': ['Front Headphone Jack'], 'min_volume_pct': 20},
     'hp-libre': {'model': 'Sans mixeur', 'pcm': 'null', 'mixer': None},
 }
 SPK_FIELDS = {'id', 'kind', 'model', 'vendor_id', 'product_id', 'serial', 'usb_port', 'has_audio', 'connected',
-              'state', 'record', 'first_seen', 'last_seen', 'paths'}
+              'state', 'record', 'first_seen', 'last_seen', 'paths', 'output', 'loop'}
+OUTPUT_FIELDS = {'plugged', 'volume_pct', 'muted', 'auto_muted_by', 'audible', 'min_volume_pct', 'checked_at'}
+
+# Extrait de `amixer -c PCH contents` relevé sur la vraie carte (ALC662) le 2026-11-26 :
+# rien dans la prise arrière, un casque en façade, Master 70/87 (80 %), Auto-Mute actif.
+PCH_REAL = """numid=30,iface=CARD,name='Front Headphone Jack'
+  ; type=BOOLEAN,access=r-------,values=1
+  : values=on
+numid=29,iface=CARD,name='Line Out Jack'
+  ; type=BOOLEAN,access=r-------,values=1
+  : values=off
+numid=31,iface=CARD,name='Speaker Phantom Jack'
+  ; type=BOOLEAN,access=r-------,values=1
+  : values=on
+numid=25,iface=MIXER,name='Master Playback Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=on
+numid=24,iface=MIXER,name='Master Playback Volume'
+  ; type=INTEGER,access=rw---R--,values=1,min=0,max=87,step=0
+  : values=70
+  | dBscale-min=-65.25dB,step=0.75dB,mute=0
+numid=2,iface=MIXER,name='Line Out Playback Switch'
+  ; type=BOOLEAN,access=rw------,values=2
+  : values=on,on
+numid=1,iface=MIXER,name='Line Out Playback Volume'
+  ; type=INTEGER,access=rw---R--,values=2,min=0,max=87,step=0
+  : values=87,87
+  | dBscale-min=-65.25dB,step=0.75dB,mute=0
+numid=18,iface=MIXER,name='Capture Switch'
+  ; type=BOOLEAN,access=rw------,values=2
+  : values=off,off
+numid=20,iface=MIXER,name='Capture Switch',index=1
+  ; type=BOOLEAN,access=rw------,values=2
+  : values=on,on
+numid=14,iface=MIXER,name='Auto-Mute Mode'
+  ; type=ENUMERATED,access=rw------,values=1,items=3
+  ; Item #0 'Disabled'
+  ; Item #1 'Speaker Only'
+  ; Item #2 'Line Out+Speaker'
+  : values=2
+numid=32,iface=PCM,name='Playback Channel Map'
+  ; type=INTEGER,access=r--v-R--,values=2,min=0,max=36,step=0
+  : values=0,0
+  | container
+    | chmap-fixed=FL,FR
+"""
+
+
+def pch(**changes):
+    """PCH_REAL modifié : {« nom du contrôle »: nouvelle ligne de valeurs | None (retiré)}."""
+    out, skip = [], False
+    for line in PCH_REAL.splitlines():
+        if line.startswith('numid='):
+            name = line.split("name='", 1)[1].split("'", 1)[0]
+            skip = name in changes and changes[name] is None and ',index=' not in line
+            cur = name if ',index=' not in line else None
+        if skip:
+            continue
+        if line.startswith('  : values=') and cur in changes:
+            line = '  : values=' + changes[cur]
+        out.append(line)
+    return '\n'.join(out) + '\n'
+
 
 
 class SpeakerTests(Base):
@@ -378,6 +442,115 @@ class SpeakerTests(Base):
     def read_state(self, name):
         with open(os.path.join(self.state_dir, name)) as fh:
             return fh.read()
+
+    def write_mixer(self, ident, text, age=0.0):
+        path = os.path.join(self.status, f'{ident}.mixer')
+        with open(path, 'w') as fh:
+            fh.write(text)
+        os.utime(path, (self.clock.t - age, self.clock.t - age))
+
+    def test_registry_output_keys(self):
+        hp, libre = self.reg.devices.speakers['hp-jack'], self.reg.devices.speakers['hp-libre']
+        self.assertEqual((hp.jack, hp.chain, hp.auto_mute_by, hp.min_volume_pct),
+                         ('Line Out Jack', ('Master', 'Line Out'), ('Front Headphone Jack',), 20))
+        self.assertEqual((libre.jack, libre.chain, libre.auto_mute_by, libre.min_volume_pct), (None, (), (), 20))
+        def broken(**kw):
+            reg = json.loads(json.dumps(SPK_REG))
+            reg['devices']['speakers']['hp-jack'].update(kw)
+            return json.dumps(reg)
+        for kw in ({'jack': "Line Out Jack' x"}, {'jack': ''}, {'jack': 3}, {'chain': 'Master'},
+                   {'chain': ['Master', 'Master']}, {'chain': ['a', 'b', 'c', 'd', 'e']}, {'chain': ['$(reboot)']},
+                   {'auto_mute_by': ['Line Out Jack']}, {'min_volume_pct': 101}, {'min_volume_pct': True},
+                   {'min_volume_pct': '20'}, {'volume_pct': 20}, {'mixer': None}):
+            with self.assertRaises(R.RegistryError, msg=str(kw)):
+                R.load(broken(**kw), ENV)
+        reg = json.loads(json.dumps(SPK_REG))
+        reg['devices']['speakers']['hp-libre']['jack'] = 'Line Out Jack'          # sans mixer : rien à lire
+        with self.assertRaises(R.RegistryError):
+            R.load(json.dumps(reg), ENV)
+
+    def test_output_rules(self):
+        m = self.manager()
+        out = lambda ready=frozenset(): {i['id']: i for i in m.list(set(ready)) if i['kind'] == 'speaker'}['hp-jack']['output']
+        # Lecteur antérieur (statut sans lecture du mixeur) : tout nul, jamais audible.
+        self.write_status('hp-jack', 'idle')
+        o = out()
+        self.assertEqual(set(o), OUTPUT_FIELDS)
+        self.assertEqual(o, {'plugged': None, 'volume_pct': None, 'muted': None, 'auto_muted_by': None,
+                             'audible': False, 'min_volume_pct': 20, 'checked_at': None})
+        # Relevé réel du 2026-11-26 : débranché, 80 %, coupé par le casque en façade.
+        self.write_mixer('hp-jack', PCH_REAL)
+        o = out()
+        self.assertEqual((o['plugged'], o['volume_pct'], o['muted'], o['auto_muted_by'], o['audible']),
+                         (False, 80, False, 'Front Headphone Jack', False))
+        self.assertEqual(o['checked_at'], D.iso(self.clock.t))
+        audible = pch(**{'Line Out Jack': 'on', 'Front Headphone Jack': 'off'})
+        cases = [
+            (audible, {}, (True, 80, False, None, True)),
+            (audible, {'ready': {'speaker/hp-jack'}}, (True, 80, False, None, True)),       # pendant la parole
+            (pch(**{'Line Out Jack': 'off', 'Front Headphone Jack': 'off'}), {}, (False, 80, False, None, False)),
+            (pch(**{'Line Out Jack': 'on', 'Front Headphone Jack': 'off', 'Master Playback Volume': '17'}), {},
+             (True, 20, False, None, True)),                                                # 19,5 % → 20 : au seuil
+            (pch(**{'Line Out Jack': 'on', 'Front Headphone Jack': 'off', 'Master Playback Volume': '10'}), {},
+             (True, 11, False, None, False)),                                               # sous le seuil
+            (pch(**{'Line Out Jack': 'on', 'Front Headphone Jack': 'off', 'Line Out Playback Volume': '87,8'}), {},
+             (True, 9, False, None, False)),                                                # le plus faible canal
+            (pch(**{'Line Out Jack': 'on', 'Front Headphone Jack': 'off', 'Line Out Playback Switch': 'on,off'}), {},
+             (True, 80, True, None, False)),                                                # switch coupé
+            (pch(**{'Line Out Jack': 'on', 'Front Headphone Jack': 'off', 'Master Playback Switch': 'off'}), {},
+             (True, 80, True, None, False)),
+            (pch(**{'Line Out Jack': 'on'}), {}, (True, 80, False, 'Front Headphone Jack', False)),  # auto-mute
+            (pch(**{'Line Out Jack': 'on', 'Auto-Mute Mode': '0'}), {}, (True, 80, False, None, True)),  # Disabled
+            (pch(**{'Line Out Jack': 'on', 'Auto-Mute Mode': None}), {}, (True, 80, False, None, True)),  # pas d'auto-mute
+            (pch(**{'Line Out Jack': 'on', 'Auto-Mute Mode': '7'}), {}, (True, 80, None, None, False)),  # mode illisible
+            (pch(**{'Line Out Jack': 'on', 'Front Headphone Jack': None}), {}, (True, 80, None, None, False)),
+            (pch(**{'Line Out Jack': None, 'Front Headphone Jack': 'off'}), {}, (None, 80, False, None, False)),
+            (pch(**{'Line Out Jack': 'on', 'Front Headphone Jack': 'off', 'Line Out Playback Volume': None,
+                    'Line Out Playback Switch': None}), {}, (True, None, None, None, False)),  # contrôle illisible
+            (pch(**{'Line Out Jack': 'on', 'Front Headphone Jack': 'off', 'Master Playback Volume': 'abc'}), {},
+             (True, None, None, None, False)),
+            ('error\n', {}, (None, None, None, None, False)),                               # amixer en échec
+            ('', {}, (None, None, None, None, False)),
+            ('x' * (D.MIXER_DUMP_MAX + 1), {}, (None, None, None, None, False)),
+        ]
+        for i, (text, kw, want) in enumerate(cases):
+            self.clock.t += 1
+            self.write_mixer('hp-jack', text)
+            self.write_status('hp-jack', 'idle')
+            o = out(kw.get('ready', frozenset()))
+            self.assertEqual((o['plugged'], o['volume_pct'], o['muted'], o['auto_muted_by'], o['audible']), want, msg=str(i))
+        self.clock.t += 1
+        self.write_mixer('hp-jack', audible)
+        self.write_status('hp-jack', 'error output')         # sortie en échec : jamais audible
+        self.assertEqual((out()['plugged'], out()['audible']), (True, False))
+        self.write_status('hp-jack', 'idle')
+        hp = m.get('hp-jack', None)                           # MediaMTX injoignable ⇒ error, jamais audible
+        self.assertEqual((hp['state'], hp['output']['plugged'], hp['output']['audible']), ('error', True, False))
+        # Lecture trop ancienne (lecteur bloqué) : valeurs gardées, plus audible.
+        self.write_mixer('hp-jack', audible, age=D.SPEAKER_STALE_S + 1)
+        self.assertEqual((out()['plugged'], out()['audible']), (True, False))
+        # Capture arrêtée proprement : statut retiré, lecture gardée ; offline, dernière valeur, date ancienne.
+        self.write_mixer('hp-jack', audible)
+        self.assertTrue(out()['audible'])
+        checked = out()['checked_at']
+        os.remove(os.path.join(self.status, 'hp-jack'))
+        os.remove(os.path.join(self.status, 'hp-jack.mixer'))
+        self.clock.t += 60
+        hp = m.get('hp-jack', set())
+        self.assertEqual((hp['state'], hp['connected'], hp['output']['plugged'], hp['output']['volume_pct'],
+                          hp['output']['audible'], hp['output']['checked_at']), ('offline', False, True, 80, False, checked))
+        # Sans mixeur déclaré (hp-libre) : rien de lu, même si un fichier traîne.
+        self.write_status('hp-libre', 'idle')
+        self.write_mixer('hp-libre', audible)
+        o = m.get('hp-libre', set())['output']
+        self.assertEqual((o['plugged'], o['volume_pct'], o['audible'], o['checked_at']), (None, None, False, None))
+
+    def test_parse_amixer(self):
+        c = D.parse_amixer(PCH_REAL)
+        self.assertEqual(c[('MIXER', 'Capture Switch')]['values'], ['off', 'off'])     # index=1 ignoré
+        self.assertEqual(c[('MIXER', 'Auto-Mute Mode')]['items'], {0: 'Disabled', 1: 'Speaker Only', 2: 'Line Out+Speaker'})
+        self.assertEqual((c[('MIXER', 'Master Playback Volume')]['min'], c[('MIXER', 'Master Playback Volume')]['max']), (0, 87))
+        self.assertEqual(D.parse_amixer('n\'importe quoi\n: values=on\n'), {})
 
     def test_registry(self):
         hp = self.reg.devices.speakers['hp-jack']

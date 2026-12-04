@@ -55,6 +55,8 @@ PWFILE="$HOME/.lab-backup-nas"
 NAS_SUBDIR="lab"
 KEEP_DAYS=14; KEEP_MONTHS=6
 IMAGE="lab-backup:latest"
+# Ne PAS ajouter lab-media_loops : messages des écoutes en boucle imposées, volontairement hors
+# sauvegarde et effacés dès que la boucle s'arrête (contrat haut-parleur v3, §10.10).
 VOLUMES=(infra_storage-media sso-lab_caddy-data lab-media_config lab-media_state)
 
 MODE="full"

@@ -8,7 +8,8 @@
     Chemins « whip » du registre (chantier ecran) : la PUBLICATION WebRTC est relayée au hook de
     l'app, et la lecture lui est relayée comme partout ; aucun identifiant n'y publie.
   * CONTRÔLE (dev-net, port 9100) : l'API I3 des apps — voir lab-media/API.md — et les
-    routes /v1/devices (webcams, chantier webcams I1).
+    routes /v1/devices (webcams, chantier webcams I1 ; haut-parleurs, chantier haut-parleur I1),
+    /v1/speakers/<id>/loop (boucle imposée, chantier haut-parleur v3 I6 : PUT et DELETE seuls).
   * DÉCOUVERTE des webcams (devices.py) : un fil qui lit sysfs, tient l'inventaire et le plan
     de capture, et réécrit la configuration de MediaMTX quand les chemins changent.
 
@@ -41,6 +42,7 @@ from . import registry as reg_mod
 
 MAX_BODY = 128 * 1024
 CHUNK = 64 * 1024
+DRAIN_MAX = 8 * 1024 * 1024    # PUT refusé : corps vidé jusqu'à cette taille (le client voit la réponse)
 INTERNAL_ACTIONS = {'api', 'playback', 'metrics', 'pprof'}
 SESSION_ENDPOINTS = {'webrtc': 'webrtcsessions', 'hls': 'hlssessions', 'rtsp': 'rtspsessions'}
 SESSION_FIELDS = ('id', 'path', 'state', 'created', 'remoteAddr')
@@ -423,6 +425,34 @@ class ControlHandler(_Base):
             return self.send_empty(400)
         self.route('DELETE')
 
+    def do_PUT(self):
+        # Corps lu par la route elle-même, et seulement si la demande est recevable (boucle :
+        # jusqu'à 5 Mio, écrit sur disque au fil de l'eau). Ce qui n'a pas été lu est ensuite
+        # vidé (borné) pour que le client voie la réponse, puis la connexion est fermée.
+        self.close_connection = True
+        try:
+            self.body_left = int(self.headers.get('Content-Length', ''))
+        except ValueError:
+            self.body_left = None
+        if self.body_left is not None and self.body_left < 0:
+            self.body_left = None
+        self.route('PUT')
+        self.drain()
+
+    def drain(self) -> None:
+        left = getattr(self, 'body_left', None)
+        if not left or left > DRAIN_MAX:
+            return
+        try:
+            while left > 0:
+                chunk = self.rfile.read(min(CHUNK, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:
+            pass
+        self.body_left = 0
+
     def done(self, app, status: int, **fields) -> bool:
         log('control', app=app.name, method=self.command, status=status, **fields)
         return True
@@ -448,7 +478,97 @@ class ControlHandler(_Base):
             return self.devices_list(app)
         if len(rest) == 2 and rest[0] == 'devices' and method in ('GET', 'PATCH', 'DELETE'):
             return self.device_one(app, method, rest[1])
+        if len(rest) == 3 and rest[0] == 'speakers' and rest[2] == 'loop' and method in ('PUT', 'DELETE'):
+            # Écriture seule : AUCUNE route ne relit le message (contrat haut-parleur v3, §10.4).
+            return self.loop_put(app, rest[1], query) if method == 'PUT' else self.loop_delete(app, rest[1])
         return None
+
+    # ── boucle imposée (contrat haut-parleur v3, I6) ─────────────────────────
+    def _loop_owner(self, app, ident):
+        manager = self.state.devices
+        if manager is None or not manager.owns(app) or ident not in manager.speakers:
+            # Même réponse pour une webcam, un inconnu ou un haut-parleur d'une autre app.
+            raise dev_mod.DeviceError(404, 'unknown_device', 'Périphérique inconnu pour cette app.')
+        return manager
+
+    def loop_put(self, app, ident, query):
+        shown = ident if re.match(r'^[a-z0-9-]{1,64}$', ident) else None
+        manager = reserved = None
+        try:
+            manager = self._loop_owner(app, ident)
+            try:
+                repetitions = dev_mod.loop_repetitions(query.get('repetitions'))
+            except ValueError:
+                raise dev_mod.DeviceError(400, 'bad_repetitions', 'repetitions : entier de 1 à '
+                                          f'{dev_mod.LOOP_MAX_REPETITIONS}, ou absent (sans fin).') from None
+            kind = dev_mod.loop_kind(self.headers.get('Content-Type'))
+            if kind is None:
+                raise dev_mod.DeviceError(415, 'unsupported_media', 'Content-Type attendu : '
+                                          + ', '.join(sorted(dev_mod.LOOP_KINDS)) + '.')
+            size = self.body_left
+            if size is None:
+                raise dev_mod.DeviceError(411, 'length_required', 'Content-Length requis.')
+            if size > dev_mod.LOOP_MAX_BYTES:
+                raise dev_mod.DeviceError(413, 'too_large', f'Message de {dev_mod.LOOP_MAX_BYTES} octets au plus (5 Mio).')
+            if size == 0:
+                raise dev_mod.DeviceError(400, 'empty_body', 'Message vide.')
+            manager.loop_reserve(ident)                # 409 loop_busy
+            reserved = ident
+            head = self._loop_receive(manager.loop_tmp_file(ident), size)
+            if not dev_mod.loop_magic_ok(kind, head):
+                raise dev_mod.DeviceError(415, 'unsupported_media', 'Le contenu ne correspond pas au Content-Type déclaré.')
+            item = manager.loop_install(ident, kind, repetitions, size)
+            reserved = None
+        except dev_mod.DeviceError as exc:
+            if reserved:
+                manager.loop_release(reserved)
+            self.error(exc.status, exc.code, exc.detail)
+            return self.done(app, exc.status, route='speakers/loop', id=shown, reason=exc.code)
+        except OSError as exc:
+            if reserved:
+                manager.loop_release(reserved)
+            self.error(503, 'loop_storage_unavailable', 'Stockage des boucles indisponible : voir le journal de lab-media-auth.')
+            return self.done(app, 503, route='speakers/loop', id=shown, reason=f'stockage ({type(exc).__name__})')
+        self.send_json(201, item)
+        return self.done(app, 201, route='speakers/loop', id=shown, bytes=size, repetitions=repetitions, kind=kind)
+
+    def _loop_receive(self, path: str, size: int) -> bytes:
+        """Écrit exactement `size` octets du corps dans `path` (0640) ; rend les 16 premiers.
+        Corps incomplet ⇒ 400 incomplete_body. Une erreur d'écriture lève OSError."""
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o640)
+        head, left = b'', size
+        with os.fdopen(fd, 'wb') as fh:
+            while left > 0:
+                try:
+                    chunk = self.rfile.read(min(CHUNK, left))
+                except (socket.timeout, TimeoutError, ConnectionError):
+                    chunk = b''
+                if not chunk:
+                    self.body_left = 0
+                    raise dev_mod.DeviceError(400, 'incomplete_body', 'Corps plus court que Content-Length.')
+                if len(head) < 16:
+                    head += chunk[:16 - len(head)]
+                fh.write(chunk)
+                left -= len(chunk)
+                self.body_left = left
+        return head
+
+    def loop_delete(self, app, ident):
+        shown = ident if re.match(r'^[a-z0-9-]{1,64}$', ident) else None
+        try:
+            stopped = self._loop_owner(app, ident).loop_stop(ident)
+        except dev_mod.DeviceError as exc:
+            self.error(exc.status, exc.code, exc.detail)
+            return self.done(app, exc.status, route='speakers/loop', id=shown, reason=exc.code)
+        except OSError as exc:
+            self.error(503, 'loop_storage_unavailable', 'Stockage des boucles indisponible : voir le journal de lab-media-auth.')
+            return self.done(app, 503, route='speakers/loop', id=shown, reason=f'stockage ({type(exc).__name__})')
+        self.send_empty(204)
+        return self.done(app, 204, route='speakers/loop', id=shown, stopped=stopped)
 
     # ── périphériques : webcams (chantier webcams, I1) et haut-parleurs (I1 haut-parleur) ──
     def devices_list(self, app):

@@ -143,15 +143,19 @@ stop_speaker() {   # stop_speaker <id>
     alive "$pid" && kill -KILL "$pid" 2>/dev/null
   fi
   [ -n "$pid" ] && wait "$pid" 2>/dev/null
-  # Filet (lecteur tué net) : son ffmpeg (URL …/speaker/<id>) et son aplay, après vérification.
+  # Filet (lecteur tué net) : son ffmpeg (parole : URL …/speaker/<id> ; boucle : message
+  # /loops/<id>) et son aplay, après vérification.
   ffp="$(cat "$SRUN/$id.ff" 2>/dev/null)"; app="$(cat "$SRUN/$id.ap" 2>/dev/null)"
-  if [ -n "$ffp" ] && alive "$ffp" && tr '\0' ' ' < "/proc/$ffp/cmdline" 2>/dev/null | grep -q -F "/speaker/$id "; then
+  if [ -n "$ffp" ] && alive "$ffp" && tr '\0' ' ' < "/proc/$ffp/cmdline" 2>/dev/null \
+       | grep -q -F -e "/speaker/$id " -e "${MEDIA_SPEAKER_LOOP_DIR:-/loops}/$id "; then
     kill -KILL "$ffp" 2>/dev/null
   fi
   if [ -n "$app" ] && alive "$app" && tr '\0' ' ' < "/proc/$app/cmdline" 2>/dev/null | grep -q '^aplay '; then
     kill -KILL "$app" 2>/dev/null
   fi
-  rm -f "$SRUN/$id.pid" "$SRUN/$id.line" "$SRUN/$id.ff" "$SRUN/$id.ap" "${MEDIA_SPEAKER_STATUS_DIR:-/speakers}/$id"
+  rm -f "$SRUN/$id.pid" "$SRUN/$id.line" "$SRUN/$id.ff" "$SRUN/$id.ap" "${MEDIA_SPEAKER_STATUS_DIR:-/speakers}/$id" \
+    "${MEDIA_SPEAKER_STATUS_DIR:-/speakers}/$id.mixer.tmp"
+  # (<id>.mixer reste : dernière lecture du mixeur, rendue « offline » avec sa date par lab-media-auth)
   log "haut-parleur $id : lecteur arrêté"
 }
 
