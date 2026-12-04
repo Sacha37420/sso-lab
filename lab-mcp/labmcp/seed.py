@@ -38,7 +38,9 @@ import re
 ROADMAP_FILE = "FEUILLE_DE_ROUTE.md"
 CAHIER_FILE = "CAHIER_DES_CHARGES.md"
 KEYS = ("lots_md", "cahier_des_charges_md")
-MAX_CHARS = {"lots_md": 100_000, "cahier_des_charges_md": 200_000}
+# 800 000 chacun (2026-12-05, app-builder#11) : une spec de 49 modèles et 203 routes donne une feuille de
+# route de 300 000 caractères. Le garde-fou pour un agent est la taille de chaque lot (App Builder) et MAX_LOTS.
+MAX_CHARS = {"lots_md": 800_000, "cahier_des_charges_md": 800_000}
 MAX_LOTS = 40
 FIRST_LOT = 2
 CUT_PREFIX = "## Lot 2 — "   # première ligne remplacée dans la feuille de route du gabarit
