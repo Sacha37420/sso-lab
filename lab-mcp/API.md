@@ -371,7 +371,7 @@ appel à oauth-hub ou GitHub, ni job) ; la chaîne la refait sous le verrou :
 | `seed` est un objet ; seules clés admises : `lots_md`, `cahier_des_charges_md` | `seed : 1 clé(s) non admise(s) — seules « lots_md » et « cahier_des_charges_md » le sont` |
 | les deux clés sont obligatoires, chaînes non vides | `seed.lots_md : champ manquant` · `seed.cahier_des_charges_md : une chaîne non vide est attendue` |
 | ni octet nul, ni retour chariot (`\r`) | `seed.lots_md : retour chariot (\r) interdit — fins de ligne « \n » seulement` |
-| `lots_md` ≤ 100 000 caractères, `cahier_des_charges_md` ≤ 200 000 (points de code Unicode) | `seed.lots_md : 100001 caractères, 100000 au plus` |
+| `lots_md` ≤ 800 000 caractères, `cahier_des_charges_md` ≤ 800 000 (points de code Unicode) | `seed.lots_md : 800001 caractères, 800000 au plus` |
 | texte encodable en UTF-8 (pas de demi-codet isolé `\ud800`…) — sans quoi le fichier ne s'écrit pas | `seed.cahier_des_charges_md : texte non encodable en UTF-8 (demi-codet isolé)` |
 | dans `lots_md`, **toute** ligne commençant par `#` est un titre de lot `^## Lot ([0-9]+) — .+·[[:space:]]*statut : à faire[[:space:]]*$` | `seed.lots_md, ligne 9 : une ligne commençant par « # » doit être un titre de lot « ## Lot <N> — <titre>   ·   statut : à faire » (aucun autre titre, aucun autre statut)` |
 | la première ligne non vide de `lots_md` est un titre de lot | `seed.lots_md, ligne 1 : la première ligne non vide doit être un titre de lot « ## Lot 2 — <titre>   ·   statut : à faire »` |

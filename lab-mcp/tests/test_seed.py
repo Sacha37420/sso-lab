@@ -284,8 +284,8 @@ BAD = {
     "\\r dans le cahier": seed(cahier_des_charges_md=CAHIER + "ligne\rautre\n"),
     "octet nul dans lots_md": seed(lots_md=lots() + "x\x00y\n"),
     "octet nul dans le cahier": seed(cahier_des_charges_md=CAHIER + "\x00"),
-    "lots_md : 100 001 caractères": seed(lots_md=title(2) + "\n" + "x" * (100_001 - len(title(2)) - 1)),
-    "cahier : 200 001 caractères": seed(cahier_des_charges_md="x" * 200_001),
+    "lots_md : 800 001 caractères": seed(lots_md=title(2) + "\n" + "x" * (800_001 - len(title(2)) - 1)),
+    "cahier : 800 001 caractères": seed(cahier_des_charges_md="x" * 800_001),
     "titre # qui n'est pas un lot": seed(lots_md=lots() + "# Annexe\n"),
     "sous-titre ###": seed(lots_md=lots() + "### Détail\n"),
     "ligne #mot": seed(lots_md=lots() + "#important\n"),
@@ -315,8 +315,8 @@ OK_SEEDS = {
     "lignes vides avant le premier titre": seed(lots_md="\n   \n" + lots()),
     "espaces après le statut": seed(lots_md=title(2) + " \t \n"),
     "zéros de tête": seed(lots_md="## Lot 02 — A   ·   statut : à faire\n## Lot 003 — B · statut : à faire\n"),
-    "lots_md : 100 000 caractères exactement": seed(lots_md=title(2) + "\n" + "é" * (100_000 - len(title(2)) - 1)),
-    "cahier : 200 000 caractères exactement": seed(cahier_des_charges_md="é" * 200_000),
+    "lots_md : 800 000 caractères exactement": seed(lots_md=title(2) + "\n" + "é" * (800_000 - len(title(2)) - 1)),
+    "cahier : 800 000 caractères exactement": seed(cahier_des_charges_md="é" * 800_000),
     "cahier sans structure": seed(cahier_des_charges_md="## Commande de test\n# n'importe quoi\n"),
     "dièse qui n'ouvre pas la ligne": seed(lots_md=title(2) + "\nvoir le ticket #12\n- [ ] `# commentaire`\n"),
 }
@@ -370,8 +370,8 @@ class T1_Validation(unittest.TestCase):
             "clé inconnue": "clé(s) non admise(s)", "clé manquante : lots_md": "seed.lots_md : champ manquant",
             "clé manquante : cahier_des_charges_md": "seed.cahier_des_charges_md : champ manquant",
             "\\r dans lots_md": "retour chariot", "octet nul dans le cahier": "octet nul",
-            "lots_md : 100 001 caractères": "100001 caractères, 100000 au plus",
-            "cahier : 200 001 caractères": "200001 caractères, 200000 au plus",
+            "lots_md : 800 001 caractères": "800001 caractères, 800000 au plus",
+            "cahier : 800 001 caractères": "800001 caractères, 800000 au plus",
             "titre # qui n'est pas un lot": "doit être un titre de lot",
             "« ## Commande de test » injecté": "doit être un titre de lot",
             "numérotation qui part de 1": "le lot attendu ici est le Lot 2",
@@ -518,7 +518,7 @@ class T3_Refus_par_les_entrees(unittest.TestCase):
         self.assertNotIn("curl", "\n".join(lines))
 
     def test_corps_trop_gros(self):
-        status, data = web("POST", "/projects", raw=b'{"name": "zzgros", "x": "' + b"a" * (4 * 1024 * 1024) + b'"}')
+        status, data = web("POST", "/projects", raw=b'{"name": "zzgros", "x": "' + b"a" * (20 * 1024 * 1024) + b'"}')
         self.assertEqual((status, data.get("error")), (400, "invalid"))
         status, data = web("POST", "/projects/check-name", raw=b'{"name": "zzgros", "x": "' + b"a" * (300 * 1024) + b'"}')
         self.assertEqual((status, data.get("error")), (400, "invalid"), "le plafond de 256 Ko des autres routes a bougé")
@@ -602,16 +602,16 @@ class T4_Chaine(unittest.TestCase):
         self._with_seed("zzgrainemcp", "mcp")
 
     def test_4_graine_aux_tailles_maximales(self):
-        """300 000 caractères accentués : le corps dépasse l'ancien plafond de 256 Ko de l'entrée web."""
-        big = seed(lots_md=title(2) + "\n" + "é" * (100_000 - len(title(2)) - 1), cahier_des_charges_md="é" * 200_000)
+        """1 600 000 caractères accentués : 3,2 Mo en UTF-8, 9,6 Mo échappés — au-delà de l'ancien plafond de 4 Mo."""
+        big = seed(lots_md=title(2) + "\n" + "é" * (800_000 - len(title(2)) - 1), cahier_des_charges_md="é" * 800_000)
         raw = json.dumps(body_of("zzmax", seed=big), ensure_ascii=False).encode("utf-8")
-        self.assertGreater(len(raw), 256 * 1024)
+        self.assertGreater(len(raw), 3_000_000)
         status, started = web("POST", "/projects", raw=raw)
         self.assertEqual(status, 200, started)
         self.assertEqual(wait_job(started["job_id"])["state"], "succeeded")
-        self.assertEqual(len(git("zzmax", "show", "HEAD:CAHIER_DES_CHARGES.md")), 200_000)
+        self.assertEqual(len(git("zzmax", "show", "HEAD:CAHIER_DES_CHARGES.md")), 800_000)
         raw = json.dumps(body_of("zzmaxascii", seed=big)).encode("utf-8")           # tout échappé en \\u00e9
-        self.assertGreater(len(raw), 1_500_000)
+        self.assertGreater(len(raw), 9_000_000)                                   # > ancien plafond de 4 Mo
         status, started = web("POST", "/projects", raw=raw)
         self.assertEqual(status, 200, started)
         self.assertEqual(wait_job(started["job_id"])["state"], "succeeded")

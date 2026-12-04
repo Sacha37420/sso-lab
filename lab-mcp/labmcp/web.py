@@ -22,10 +22,10 @@ from .engine import Engine
 from .errors import LabError
 
 MAX_BODY = 256 * 1024
-# `POST /projects` peut porter une graine (seed.py) : 300 000 caractères au plus, soit jusqu'à
-# 12 octets chacun une fois échappés en JSON (« \\ud83d\\ude00 »). Sa taille réelle est contrôlée en
-# caractères par le moteur ; ceci n'est que le plafond du corps brut de cette route.
-MAX_BODY_CREATE = 4 * 1024 * 1024
+# `POST /projects` peut porter une graine (seed.py) : 1 600 000 caractères au plus, soit jusqu'à
+# 12 octets chacun une fois échappés en JSON (« \\ud83d\\ude00 »), 19,2 Mo. Sa taille réelle est contrôlée
+# en caractères par le moteur ; ceci n'est que le plafond du corps brut de cette route.
+MAX_BODY_CREATE = 20 * 1024 * 1024
 
 
 def error_response(exc: LabError) -> JSONResponse:
