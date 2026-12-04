@@ -5,14 +5,9 @@
   const $ = id => document.getElementById(id);
   const el = (tag, cls, texte) => { const e = document.createElement(tag); if (cls) e.className = cls; if (texte != null) e.textContent = texte; return e; };
 
-  const AGENTS = ['claude', 'vibe'];
+  // Claude n'est plus proposé ici (contrat « claude-code-app-builder » v3) : il se parle dans VS Code.
+  const AGENTS = ['vibe'];
   const AIDE = {
-    claude: {
-      titre: "Claude Code n'est pas connecté dans cet espace",
-      etapes: ["Ouvrez l'éditeur du projet (bouton ci-dessous).",
-        'Dans son terminal, lancez « claude », puis « /login », et suivez les instructions.',
-        'Revenez sur cette page et touchez « Réessayer ».'],
-    },
     vibe: {
       titre: "Mistral Vibe n'a pas de clé d'API dans cet espace",
       etapes: ["Ouvrez l'éditeur du projet (bouton ci-dessous).",
@@ -29,7 +24,7 @@
   // ── État ────────────────────────────────────────────────────────────────
   const S = {
     ws: null, connecte: false, essais: 0, minuterie: null,
-    app: '', labels: { claude: 'Claude Code', vibe: 'Mistral Vibe' },
+    app: '', labels: { vibe: 'Mistral Vibe' },
     agent: null, agentVue: null,        // agentVue : dernier message « agent » reçu
     session: null,                      // { sessionId, running, autoAccept, mode, trust, title, … }
     items: new Map(),                   // seq → { item, noeud }
@@ -380,7 +375,7 @@
   function envoie(m) { if (S.ws && S.ws.readyState === 1) { S.ws.send(JSON.stringify(m)); return true; } return false; }
   function ouvre() { envoie({ type: 'open', agent: S.agent, sessionId: (S.session && S.session.sessionId) || memoire.lit(cleSession()) || null }); }
   function choisitAgent(a, parUtilisateur) {
-    S.agent = AGENTS.includes(a) ? a : 'claude';
+    S.agent = AGENTS.includes(a) ? a : 'vibe';
     S.session = null; S.agentVue = null; S.erreur = null; S.items.clear(); S.sessions = [];
     memoire.ecrit(`lab-chat:${S.app}:agent`, S.agent);
     try { history.replaceState(null, '', `?agent=${S.agent}`); } catch { /* sans gravité */ }
@@ -395,8 +390,9 @@
         for (const k of AGENTS) if (m.agents && m.agents[k]) S.labels[k] = m.agents[k].label;
         if (!S.agent) {
           const demande = new URLSearchParams(location.search).get('agent');
-          // ?agent=… d'abord ; sinon le dernier utilisé ; sinon Claude.
-          S.agent = AGENTS.includes(demande) ? demande : (m.lastAgent || memoire.lit(`lab-chat:${S.app}:agent`) || 'claude');
+          // ?agent=… d'abord ; sinon le dernier utilisé ; sinon Vibe (seul assistant de cet écran).
+          const precedent = [m.lastAgent, memoire.lit(`lab-chat:${S.app}:agent`)].find(x => AGENTS.includes(x));
+          S.agent = AGENTS.includes(demande) ? demande : (precedent || 'vibe');
           choisitAgent(S.agent, false);
         } else { majEntete(); ouvre(); }           // reconnexion : on reprend la même conversation
         break;

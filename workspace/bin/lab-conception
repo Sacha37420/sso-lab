@@ -1,0 +1,64 @@
+#!/bin/bash
+# ─────────────────────────────────────────────────────────────────────────────
+# lab-conception — lance Claude Code relié à la spec App Builder de cet espace
+# (chantier « claude-code-app-builder », I2). Secours dans le terminal : la voie normale est la
+# disposition « conversation » de VS Code (extension officielle d'Anthropic), contrat v3.
+#
+# Dans un espace ouvert en conception (LAB_WS_MODE=conception) :
+#   - jeton absent (le bouton « Concevoir avec Claude Code » d'App Builder ne l'a pas encore
+#     remis) : message fixe, code 1 ;
+#   - sinon : APP_BUILDER_MCP_TOKEN est posé pour CE SEUL processus, puis `exec claude` dans
+#     /work/conception — le binaire `claude` non modifié, sans --dangerously-skip-permissions.
+#     Claude Code y lit la configuration MCP de conception (/work/conception/.mcp.json, lien
+#     posé par le service :8090 à la remise du jeton) comme une configuration de PROJET : c'est
+#     l'utilisateur qui approuve le serveur `app-builder` (pas de --mcp-config, qui l'éviterait).
+#     La commande affiche ce qu'il faut taper pour commencer ; elle n'envoie rien à Claude.
+# Hors conception : message fixe, code 1.
+#
+# Le jeton n'est jamais affiché, ni écrit ailleurs que là où le service :8090 l'a rangé
+# (/run/lab-conception, tmpfs).
+# Codes : 0 (--help) · 1 pas en conception, pas encore relié, ou jeton illisible · 2 usage.
+# ─────────────────────────────────────────────────────────────────────────────
+set -u
+
+JETON_FICHIER=/run/lab-conception/app-builder-token
+MCP_JSON=/work/conception/.mcp.json
+DOSSIER=/work/conception
+
+case "${1:-}" in
+  "") ;;
+  -h|--help)
+    echo "Usage : lab-conception   lance Claude Code relié à la spec App Builder de cet espace"
+    echo "Codes de sortie : 1 si l'espace n'est pas en conception ou pas encore relié."
+    exit 0 ;;
+  *) echo "Usage : lab-conception   (aucun argument)" >&2; exit 2 ;;
+esac
+
+if [[ "${LAB_WS_MODE:-}" != conception ]]; then
+  echo "lab-conception : cet espace n'est pas ouvert en conception. Ouvrez-le depuis App Builder (« Concevoir avec Claude Code »)." >&2
+  exit 1
+fi
+if [[ ! -f "$JETON_FICHIER" ]]; then
+  echo "Pas encore relié : cliquez « Concevoir avec Claude Code » dans App Builder" >&2
+  exit 1
+fi
+IFS= read -r jeton < "$JETON_FICHIER" 2>/dev/null || jeton=""
+if [[ ! "$jeton" =~ ^abt_[A-Za-z0-9_-]{43}$ ]]; then
+  echo "lab-conception : le jeton reçu est illisible. Fermez l'espace puis relancez « Concevoir avec Claude Code » dans App Builder." >&2
+  exit 1
+fi
+if [[ ! -f "$MCP_JSON" ]]; then
+  echo "lab-conception : $MCP_JSON est absent. Fermez l'espace puis relancez « Concevoir avec Claude Code » dans App Builder." >&2
+  exit 1
+fi
+
+spec="${LAB_DESIGN_SPEC_ID:-}"
+[[ "$spec" =~ ^[1-9][0-9]{0,14}$ ]] || spec="<numéro de la spec>"
+echo "Claude Code va démarrer, relié à votre spec App Builder."
+echo "Pour commencer, tapez :  /mcp__app-builder__concevoir $spec"
+echo
+
+cd "$DOSSIER" || exit 1
+export APP_BUILDER_MCP_TOKEN="$jeton"
+unset jeton
+exec claude

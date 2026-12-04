@@ -46,7 +46,7 @@ from .registry import Registry, valid_app, valid_uid
 from .access import Access
 from .firewall import Firewall
 from .pgadmin import PgAdminManager
-from .workspaces import TARGETS as WS_TARGETS, WorkspaceManager
+from .workspaces import TARGETS as WS_TARGETS, WorkspaceManager, valid_spec_id
 
 audit_log = logging.getLogger("lab-mcp.audit")
 log = logging.getLogger("lab-mcp")
@@ -1613,14 +1613,15 @@ class Engine:
     # Espaces de travail
     # ═════════════════════════════════════════════════════════════════════════
     async def op_workspace_open(self, c: Caller, app: str, target: Any = None) -> dict:
-        """`target` : ce que l'URL rendue ouvre dans l'espace — l'éditeur (défaut) ou l'écran de
-        conversation d'un assistant. Même espace, mêmes contrôles, même ticket dans les trois cas."""
+        """`target` : ce que l'URL rendue ouvre dans l'espace — l'éditeur (défaut), VS Code en
+        disposition « conversation » (Claude, extension d'Anthropic) ou l'écran de conversation de
+        Vibe. Même espace, mêmes contrôles, même ticket dans les trois cas."""
         viewer = self._dev(c)
         self._app(c, app)
         if target is None or target == "":
             target = "editor"
         if not isinstance(target, str) or target not in WS_TARGETS:
-            raise LabError("invalid", "Cible d'ouverture inconnue : « editor », « chat-claude » ou « chat-vibe ».",
+            raise LabError("invalid", "Cible d'ouverture inconnue : « editor », « conversation » ou « chat-vibe ».",
                            field="target")
         token_kc = self._need_token(c)
         owner = self.registry.app_owner(app)
@@ -1654,6 +1655,21 @@ class Engine:
         if current and current.app == app:
             return {"app": app, "closed": await self.ws.close(owner)}
         return {"app": app, "closed": False}
+
+    # ── espace en conception (chantier claude-code-app-builder, I1) ─────────
+    async def op_design_workspace_open(self, c: Caller, spec_id: Any = None) -> dict:
+        """Ouvre l'espace de l'APPELANT en mode conception (superutilisateur compris, pour lui-même
+        seulement : aucun `as`). `spec_id` n'est qu'une étiquette : le moteur n'appelle jamais App
+        Builder. Aucun jeton GitHub ni du moteur n'est remis : jamais `github_not_linked`."""
+        viewer = self._dev(c)
+        if not valid_spec_id(spec_id):
+            raise LabError("invalid", "spec_id doit être un entier ≥ 1.", field="spec_id")
+        return await self.ws.open_design(viewer, spec_id)
+
+    async def op_design_workspace_close(self, c: Caller) -> dict:
+        """Ferme l'espace de l'appelant s'il est en conception ; jamais un espace ouvert sur un projet."""
+        viewer = self._dev(c)
+        return {"closed": await self.ws.close_design(viewer)}
 
     def ws_authorize(self, kind: str, target: str, forwarded_uri: str, cookie: str) -> tuple[str, dict]:
         """Décision de la passerelle pour UNE requête vers `/ws/<uid>/` ou `/pg/<uid>/`."""

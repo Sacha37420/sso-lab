@@ -1,0 +1,63 @@
+{
+  "name": "lab-conversation",
+  "displayName": "Lab : conversation",
+  "description": "Disposition « conversation » de l'espace de travail du lab : quand l'espace de travail ouvert est /tmp/lab-ws/conversation.code-workspace, ferme tout sauf la conversation Claude Code (extension officielle d'Anthropic) et l'ouvre en pleine largeur ; en conception, attend que App Builder ait relié l'espace. Sans effet ailleurs.",
+  "publisher": "lab",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "lab-conversation.vscodeComplet",
+        "title": "Ouvrir VS Code complet",
+        "category": "Lab",
+        "icon": "$(layout-sidebar-left)"
+      },
+      {
+        "command": "lab-conversation.ouvrir",
+        "title": "Rouvrir la conversation Claude",
+        "category": "Lab",
+        "icon": "$(comment-discussion)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "lab-conversation.vscodeComplet",
+          "when": "lab.conversation",
+          "group": "navigation@-100"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "lab-conversation.vscodeComplet",
+          "when": "lab.conversation"
+        },
+        {
+          "command": "lab-conversation.ouvrir",
+          "when": "lab.conversation"
+        }
+      ]
+    }
+  }
+}

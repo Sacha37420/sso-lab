@@ -172,6 +172,12 @@ def routes(engine: Engine) -> list[Route]:
     async def ws_close(r, c): return await call("workspace_close", c, app=app(r))
     async def job(r, c): return await call("job", c, job_id=r.path_params["job_id"], tail=q(r, "tail", 200))
 
+    # (claude-code-app-builder, I1) — l'espace de l'appelant, en conception ; aucun outil MCP.
+    async def design_open(r, c):   # spec_id absent ⇒ None ⇒ 400 « field: spec_id », APRÈS les gardes d'appelant
+        return await call("design_workspace_open", c, spec_id=(await body(r)).get("spec_id"))
+
+    async def design_close(r, c): return await call("design_workspace_close", c)
+
     async def db_password(request: Request) -> Response:
         """Le seul secret que l'API rende : jamais mis en cache, ni par le navigateur ni par un relais."""
         caller = request.scope.get("lab.caller")
@@ -245,6 +251,7 @@ def routes(engine: Engine) -> list[Route]:
         R("/projects/{app}/tickets", tickets, "POST"),
         R("/projects/{app}/auto-deploy", auto_deploy, "PUT"),
         R("/projects/{app}/workspace", ws_open, "POST"), R("/projects/{app}/workspace", ws_close, "DELETE"),
+        R("/design/workspace", design_open, "POST"), R("/design/workspace", design_close, "DELETE"),
         R("/jobs/{job_id}", job, "GET"),
         Route(P + "/hooks/github/{app}", hook, methods=["POST"]),
         Route(P + "/ws-auth", ws_auth, methods=["GET"]),

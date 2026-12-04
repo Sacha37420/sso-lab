@@ -1,4 +1,4 @@
-# API du moteur du lab — description faisant foi (contrat multi-dev, I5 v11, I9 v7, I10 v9 ; espace-chat v1 ; app-builder-lab v1 ; essai-dev v1 ; modules v1)
+# API du moteur du lab — description faisant foi (contrat multi-dev, I5 v11, I9 v7, I10 v9 ; espace-chat v1 ; app-builder-lab v1 ; essai-dev v1 ; modules v1 ; claude-code-app-builder v3)
 
 Écrite à partir de ce que le code rend réellement (`labmcp/engine.py`). Là où la table d'I5 et ce
 document divergent sur une **forme**, ce document l'emporte.
@@ -27,6 +27,16 @@ Le moteur et la passerelle des espaces sont en service depuis le 2026-10-10.
 **Ajout du chantier « espace-chat » (contrat v1, I3)** — compatible : `POST /projects/<app>/workspace`
 accepte un corps facultatif `{"target": "editor" | "chat-claude" | "chat-vibe"}` et rend `target` en
 plus. Sans corps, rien ne change pour un appelant existant (§3.6).
+
+**Chantier « claude-code-app-builder » (contrat v3, I1)** — ⚠ un changement incompatible, le reste
+compatible :
+- **`"chat-claude"` est supprimée** (`400 invalid`, `field: "target"`) : Claude n'est plus proposé dans
+  l'écran de conversation ACP. Nouvelle cible **`"conversation"`** : VS Code en disposition
+  « conversation » (extension officielle d'Anthropic). lab-admin doit passer à `conversation` **avec**
+  ce moteur ;
+- deux routes, `POST`/`DELETE /design/workspace` : l'espace du dev en **mode conception** (§3.6) ;
+- l'objet `workspace` gagne `mode` (`"projet"` | `"conception"`), et `spec_id` en conception ;
+- un espace en projet reçoit une variable de plus, `LAB_WS_MODE=projet`. Rien d'autre ne change pour lui.
 
 **Ajout du chantier « app-builder-lab » (contrat v1, I2)** — compatible : `POST /projects` et l'outil
 MCP `create_app` acceptent un champ facultatif `seed` (lots métier et cahier des charges d'une
@@ -509,27 +519,33 @@ Ouvre l'espace de travail du projet (ou le rejoint) et rend l'URL de **ce qu'on 
 | `target` (corps JSON) | Ce que l'URL ouvre | `url` rendue |
 |---|---|---|
 | absent, `""`, `null`, ou **aucun corps** → `"editor"` | l'éditeur (VS Code) — comportement d'origine, inchangé | `https://<DOMAIN>/ws/<uid>/?ticket=…` |
-| `"chat-claude"` | l'écran de conversation, assistant Claude Code | `https://<DOMAIN>/ws/<uid>/_chat/?agent=claude&ticket=…` |
+| `"conversation"` (v3) | VS Code en disposition « conversation » : la conversation Claude (extension d'Anthropic) seule | `https://<DOMAIN>/ws/<uid>/?workspace=/tmp/lab-ws/conversation.code-workspace&ticket=…` |
 | `"chat-vibe"` | l'écran de conversation, assistant Mistral Vibe | `https://<DOMAIN>/ws/<uid>/_chat/?agent=vibe&ticket=…` |
 
 Toute autre valeur (autre chaîne, nombre, liste… ; la casse compte) : `400 invalid` avec
-`"field": "target"` — rien n'est lancé. Les champs inconnus du corps sont ignorés.
+`"field": "target"` — rien n'est lancé. Les champs inconnus du corps sont ignorés. **`"chat-claude"`
+n'existe plus** (contrat claude-code-app-builder v3) : elle rend ce `400`.
+
+`/tmp/lab-ws/conversation.code-workspace` (`CONV`) est le fichier d'espace VS Code que l'image écrit à
+chaque démarrage, dans les deux modes (hors maison, hors dépôt) ; le moteur ne fait que le nommer.
+Dans l'URL, le `/` de sa valeur n'est pas échappé ; après l'échange du ticket, la passerelle renvoie
+vers `/ws/<uid>/?workspace=%2Ftmp%2Flab-ws%2Fconversation.code-workspace` (même valeur, échappée).
 
 Réponse — **la même forme pour les trois cibles** ; seule `url` change, et `target` dit la valeur
 retenue :
 ```json
-{"url": "https://<DOMAIN>/ws/hassan/_chat/?agent=claude&ticket=…",   // à ouvrir dans un nouvel onglet, dans la minute
+{"url": "https://<DOMAIN>/ws/hassan/_chat/?agent=vibe&ticket=…",   // à ouvrir dans un nouvel onglet, dans la minute
  "uid": "hassan", "app": "mon-app",
- "target": "chat-claude",         // "editor" | "chat-claude" | "chat-vibe"
+ "target": "chat-vibe",           // "editor" | "conversation" | "chat-vibe"
  "reused": false,                 // true : l'espace était déjà ouvert sur ce projet
  "ticket_expires_in": 60,
- "workspace": {"open": true, "app": "mon-app", "opened_by": "hassan", "opened_at": "…",
+ "workspace": {"open": true, "mode": "projet", "app": "mon-app", "opened_by": "hassan", "opened_at": "…",
                "last_activity": "…", "github_token": true, "git_identity": true}}
 ```
 - **`url` est à utiliser telle quelle** (ne pas la recomposer) : elle porte un ticket **à usage
   unique** valable 60 s, que la première requête échange contre un cookie limité à `/ws/<uid>/`
-  (12 h au plus) avant de renvoyer (302) vers la même adresse sans le ticket — `agent` conservé :
-  `/ws/<uid>/_chat/?agent=claude`. Pour rouvrir l'onglet plus tard : rappeler cette route.
+  (12 h au plus) avant de renvoyer (302) vers la même adresse sans le ticket — `agent` et `workspace`
+  conservés : `/ws/<uid>/_chat/?agent=vibe`, `/ws/<uid>/?workspace=%2Ftmp%2Flab-ws%2Fconversation.code-workspace`. Pour rouvrir l'onglet plus tard : rappeler cette route.
 - **Un seul espace par dev, partagé par les trois cibles** : même conteneur, même session. Ouvrir une
   conversation ne ferme pas l'éditeur et inversement (`reused: true`) ; le cookie obtenu par l'une
   vaut pour l'autre. Si l'espace est ouvert sur **un autre** projet, il est fermé puis rouvert sur
@@ -538,10 +554,10 @@ retenue :
 - **Mêmes contrôles pour les trois cibles** : `target` ne change ni qui peut ouvrir, ni ce que le
   ticket permet. Le superutilisateur peut ouvrir la conversation d'un autre dev comme son éditeur.
 - La réponse n'arrive qu'une fois **la cible demandée** prête : l'éditeur (≈ 20 s mesurés au premier
-  démarrage), ou le service de conversation (`/healthz`). 25 s au plus d'attente dans les deux cas ;
+  démarrage) pour `editor` et `conversation`, ou le service de conversation (`/healthz`) pour `chat-vibe`. 25 s au plus d'attente dans les deux cas ;
   passé ce délai l'URL est rendue quand même (`200`) et peut donner un `502` bref. **Cas à connaître :**
   un espace dont l'image n'a pas le service de conversation (ouvert avant la mise à jour de l'image)
-  répond à `chat-*` au bout de 25 s, et son URL donne `502` — fermer l'espace
+  répond à `chat-vibe` au bout de 25 s, et son URL donne `502` — fermer l'espace
   (`DELETE …/workspace`) puis le rouvrir. Prévoir côté client un délai d'au moins 60 s, comme pour
   l'éditeur.
 - `workspace.github_token: false` : espace ouvert par le superutilisateur sur le projet d'un autre —
@@ -567,7 +583,78 @@ d'assistant en cours — lu dans `GET /activity` du service de conversation). Un
 conversation simplement resté ouvert ne garde pas l'espace.
 
 Dans `GET /me` et `GET /devs`, `workspace` est `{"open": false}` ou l'objet `workspace` ci-dessus ;
-dans `GET /projects`, c'est `{"open": bool}` pour **ce** projet.
+dans `GET /projects` et `GET /projects/<app>`, c'est `{"open": bool}` pour **ce** projet (donc `false`
+quand l'espace du propriétaire est en conception). `DELETE /projects/<app>/workspace` ne ferme jamais
+un espace en conception (`closed: false`).
+
+#### L'objet `workspace` — champ `mode` (claude-code-app-builder v3) ✅
+Quand `open` vaut `true`, il porte **`"mode": "projet" | "conception"`** :
+```json
+{"open": true, "mode": "projet", "app": "mon-app", "opened_by": "…", "opened_at": "…", "last_activity": "…",
+ "github_token": true, "git_identity": true}
+{"open": true, "mode": "conception", "app": null, "spec_id": 12, "opened_by": "…", "opened_at": "…",
+ "last_activity": "…", "github_token": false, "git_identity": false}
+```
+En projet, pas de `spec_id`. `{"open": false}` est inchangé. Un `mode` absent (moteur antérieur) se lit
+`projet`.
+
+#### `POST /design/workspace` ✅ (moteur seul, et conteneur Docker réel jetable) — `{"spec_id": <entier ≥ 1>}`
+Ouvre l'espace **de l'appelant** en mode conception (chantier claude-code-app-builder, I1) : un VS Code
+sans projet, d'où l'on parle à Claude (extension d'Anthropic) relié à une spécification d'App Builder.
+- Appelant : dev **inscrit** ; le superutilisateur aussi, **pour lui-même seulement** (aucun `as`, les
+  champs inconnus du corps sont ignorés).
+- `spec_id` n'est qu'une **étiquette** : le moteur ne l'a jamais vérifié auprès d'App Builder (il ne
+  l'appelle jamais). L'accès à la spec est porté par le jeton `abt_` que le navigateur du titulaire
+  remet ensuite à l'espace — ni lab-admin ni le moteur ne le voient.
+- Espace ouvert sur un projet, ou en conception sur une autre spec : **fermé puis rouvert** (ce qui
+  n'est pas enregistré dans l'éditeur est perdu). Déjà en conception sur la **même** spec : réutilisé,
+  avec un nouveau ticket.
+- Aucun jeton GitHub ni jeton du moteur n'y est remis : jamais `github_not_linked`, jamais d'appel à
+  oauth-hub, ni à `work-clone.sh`.
+
+Réponse **200** :
+```json
+{"url": "https://<DOMAIN>/ws/<uid>/?workspace=/tmp/lab-ws/conversation.code-workspace&ticket=…",
+ "target": "conversation",
+ "workspace": {"open": true, "mode": "conception", "app": null, "spec_id": 12, "opened_by": "<uid>",
+               "opened_at": "…", "last_activity": "…", "github_token": false, "git_identity": false}}
+```
+`url` s'utilise comme celle du §3.6 (ticket à usage unique, 60 s ; `workspace` conservé à l'échange).
+La réponse n'arrive qu'une fois **l'éditeur puis le service `:8090`** prêts (`/healthz` ; le second est
+le récepteur du jeton d'App Builder), dans **une** limite commune de 25 s ; passé ce délai l'URL est
+rendue quand même. Prévoir côté client au moins 90 s.
+
+Erreurs : `400 invalid` avec `"field": "spec_id"` (absent, `null`, non entier — chaîne, flottant, même
+`12.0` —, booléen, < 1, ou > 2^63−1, plus grand qu'un identifiant PostgreSQL) ; `400 invalid` sans
+`field` pour un corps JSON illisible ; `401` ; `403 forbidden` (hors `developers`, ou jeton d'espace) ;
+`409 not_initialized` ; `429 workspace_limit` `{"open", "max"}` ; `503 unavailable` (passerelle
+absente) ; `500 failed` (réseau ou conteneur impossible à créer). `423 busy` et `502 upstream` font
+partie de la liste commune mais ne se produisent pas ici (ni verrou de déploiement, ni service amont).
+
+Le **conteneur** (même nom `ws-<uid>`, même réseau, même enfermement, mêmes limites, même pare-feu,
+même `--add-host` qu'en projet) :
+- étiquettes `lab.ws=<préfixe>`, `lab.ws.mode=conception`, `lab.ws.spec=<id>` — pas de `lab.ws.app` ;
+- montages, **exactement** : la maison → `/home/coder` ; `--tmpfs /work/conception`
+  (`uid=1000,gid=1000,mode=0755`, 64 Mo, exécution permise) ; `--tmpfs /run/lab-conception`
+  (`uid=1000,gid=1000,mode=0700`, 1 Mo, `noexec`) — 1000:1000 est `coder` (`workspace/Dockerfile`) ;
+- environnement, **exactement** : `LAB_UID`, `LAB_WS_MODE=conception`, `LAB_DESIGN_SPEC_ID=<id>`,
+  `LAB_APP_BUILDER_MCP_URL=https://<DOMAIN>/app-builder-api/api/mcp/`. Ni `LAB_MCP_TOKEN`, ni
+  `LAB_MCP_URL`, ni `GH_TOKEN`, ni `LAB_APP`, ni identité git.
+Inactivité : règle des espaces (ci-dessus).
+
+Pas d'outil MCP correspondant ; un jeton d'espace est refusé (`403`).
+
+#### `DELETE /design/workspace` ✅ → `{"closed": true}` | `{"closed": false}`
+`true` si l'espace de l'appelant était en conception (il est fermé) ; `false` sinon. **Ne ferme jamais
+un espace ouvert sur un projet.**
+
+#### Redémarrage du moteur et conception (question ouverte du contrat, tranchée)
+Au démarrage, `reconcile()` **ferme** tout espace d'une vie précédente du moteur, en conception comme
+en projet (filtre `lab.ws=<préfixe>`, qui porte les deux modes). Il aurait pu être repris d'après ses
+étiquettes — il n'a pas de jeton du moteur — mais ses sessions (cookies) et la sonde de santé sont en
+mémoire, donc mortes : il faut de toute façon repasser par lab-admin. Fermer tient aussi la règle « un
+jeton `abt_` par vie de conteneur » sans exception (le jeton, en tmpfs, part avec le conteneur) et ne
+laisse aucun conteneur tourner hors de la surveillance d'inactivité.
 
 #### `GET /ws-auth` ✅ — appelée par la passerelle (espaces **et** pgAdmin), pas par lab-admin
 `200` (laisser passer), `302` + `Set-Cookie` (ticket échangé), `401` (refus).

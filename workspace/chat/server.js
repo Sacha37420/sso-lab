@@ -6,8 +6,11 @@
 // Écoute sur :8090 dans le conteneur ws-<uid>, à côté de code-server. Sert une
 // page de conversation pensée pour le téléphone et fait le pont entre cette
 // page (WebSocket) et un agent parlant ACP v1 sur stdio :
-//   claude → claude-agent-acp (qui pilote le `claude` déjà dans l'image)
 //   vibe   → vibe-acp
+// Claude n'y est plus proposé (chantier « claude-code-app-builder », contrat v3, §0) : Claude se
+// parle dans VS Code, par l'extension officielle d'Anthropic (disposition « conversation »).
+// `?agent=claude` affiche un renvoi vers VS Code ; un `open` pour un autre agent que Vibe est
+// refusé (`agent_inconnu`).
 //
 // Ce que ce service NE fait PAS, par construction :
 //   - il n'authentifie personne : la passerelle du lab a contrôlé chaque
@@ -34,8 +37,27 @@ const { spawn } = require('child_process');
 const { WebSocketServer } = require('ws');
 
 const PORT = parseInt(process.env.LAB_CHAT_PORT || '8090', 10);
-const APP = process.env.LAB_APP || '';
-const WORK = `/work/${APP}`;
+// Mode de l'espace (chantier « claude-code-app-builder », I2) : `projet` (défaut, comportement
+// d'origine) ou `conception` (espace relié à une spec d'App Builder, sans projet).
+const CONCEPTION = process.env.LAB_WS_MODE === 'conception';
+const SPEC_ID = CONCEPTION && /^[1-9][0-9]{0,14}$/.test(process.env.LAB_DESIGN_SPEC_ID || '')
+  ? Number(process.env.LAB_DESIGN_SPEC_ID) : null;
+const APP = CONCEPTION ? '' : (process.env.LAB_APP || '');
+const WORK = CONCEPTION ? '/work/conception' : `/work/${APP}`;
+// Seul emplacement du jeton App Builder (tmpfs 0700 posé par le moteur). Sa PRÉSENCE vaut
+// « déjà accepté » : tient même si ce service redémarre seul.
+const JETON_DIR = '/run/lab-conception';
+const JETON_FICHIER = path.join(JETON_DIR, 'app-builder-token');
+const RE_JETON = /^abt_[A-Za-z0-9_-]{43}$/;
+// Configuration MCP de conception (contrat v3, I2) : posée SEULEMENT à la remise du jeton, pour que
+// Claude Code (extension et terminal) ne voie le serveur `app-builder` qu'à partir de là.
+//   /run/lab-conception/mcp.json   (0600, tmpfs) : le serveur, avec l'en-tête Authorization ;
+//   /work/conception/.mcp.json     lien symbolique vers lui — la configuration de projet que
+//                                  Claude Code lit dans le dossier de travail (il demande à
+//                                  l'utilisateur d'approuver ce serveur : jamais contourné).
+const MCP_RUN = path.join(JETON_DIR, 'mcp.json');
+const MCP_LIEN = '/work/conception/.mcp.json';
+const MCP_URL = process.env.LAB_APP_BUILDER_MCP_URL || '';
 const PUBLIC = path.join(__dirname, 'public');
 // Un agent sans spectateur ni tour en cours est arrêté après ce délai (mémoire de l'espace).
 const AGENT_IDLE_MS = parseInt(process.env.LAB_CHAT_AGENT_IDLE_S || '300', 10) * 1000;
@@ -62,14 +84,6 @@ function commande(nom, defaut) {
   return defaut;
 }
 const DEFS = {
-  claude: {
-    label: 'Claude Code',
-    cmd: commande('claude', [process.execPath,
-      path.join(__dirname, 'node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js')]),
-    // Le paquet n'embarque pas de second binaire : il pilote le `claude` de l'image.
-    env: { CLAUDE_CODE_EXECUTABLE: process.env.CLAUDE_CODE_EXECUTABLE || '/usr/local/bin/claude' },
-    strict: 'default',
-  },
   vibe: {
     label: 'Mistral Vibe',
     cmd: commande('vibe', ['vibe-acp']),
@@ -538,7 +552,7 @@ class Agent {
     conv.diffuseEtat();
   }
 }
-const agents = { claude: new Agent('claude'), vibe: new Agent('vibe') };
+const agents = { vibe: new Agent('vibe') };
 let dernierAgent = null;
 
 // Arrêt des agents sans spectateur ni tour en cours (rend la mémoire à l'espace).
@@ -567,7 +581,8 @@ function montre(c, conv) {
 function enFile(c, f) { c.file = c.file.then(f).catch(() => {}); }
 
 async function ouvre(c, kind, sessionId, creer) {
-  const a = agents[kind] || agents.claude;
+  const a = Object.prototype.hasOwnProperty.call(agents, kind) ? agents[kind] : null;
+  if (!a) { envoie(c, { type: 'error', what: 'open', code: 'agent_inconnu', message: '' }); return; }
   c.agent = a; c.vue = null; dernierAgent = a.kind;
   envoie(c, a.vue());
   try {
@@ -593,8 +608,8 @@ async function recoit(c, m) {
   switch (m.type) {
     case 'open':       // (ré)attachement automatique de la page : ne compte PAS comme activité
       return enFile(c, () => ouvre(c, String(m.agent || ''), typeof m.sessionId === 'string' ? m.sessionId : null, false));
-    case 'new': touche(); return enFile(c, () => ouvre(c, a ? a.kind : 'claude', null, true));
-    case 'load': touche(); if (typeof m.sessionId !== 'string') return; return enFile(c, () => ouvre(c, a ? a.kind : 'claude', m.sessionId, true));
+    case 'new': touche(); return enFile(c, () => ouvre(c, a ? a.kind : 'vibe', null, true));
+    case 'load': touche(); if (typeof m.sessionId !== 'string') return; return enFile(c, () => ouvre(c, a ? a.kind : 'vibe', m.sessionId, true));
     case 'retry':      // après une connexion faite dans le terminal : l'agent relit ses identifiants au démarrage
       touche();
       if (!a) return;
@@ -639,22 +654,101 @@ async function recoit(c, m) {
 // ── HTTP ─────────────────────────────────────────────────────────────────────
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const FICHIERS = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css' };
+// En conception, l'écran de conversation est désactivé (I2, décision P0-c) : une page fixe qui
+// renvoie au terminal de VS Code, sans script ni WebSocket.
+const FICHIERS_CONCEPTION = { '/': 'conception.html', '/index.html': 'conception.html', '/conception.css': 'conception.css' };
+FICHIERS['/conception.css'] = 'conception.css';   // feuille de la page de renvoi « Claude » (claude.html)
 const SECU = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store',
 };
 function json(res, code, o) { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); }
 
+// ── Récepteur du jeton App Builder (I2) ──────────────────────────────────────
+// Le navigateur du titulaire, sur la page d'App Builder (même origine), remet ici le jeton
+// MCP `abt_…` de sa spec. Le jeton n'est JAMAIS rendu, journalisé, ni posé dans un
+// environnement : il n'existe que dans JETON_FICHIER, lu par la commande `lab-conception`.
+const ROUTE_JETON = '/api/app-builder-token';
+const MAX_CORPS = 4096;
+function jetonPose() { try { fs.lstatSync(JETON_FICHIER); return true; } catch { return false; } }
+function etatJeton() { return { mode: CONCEPTION ? 'conception' : 'projet', spec_id: SPEC_ID, set: CONCEPTION && jetonPose() }; }
+// Écriture atomique ET exclusive : fichier temporaire 0600 dans le même tmpfs, puis lien dur vers
+// le nom final — `link` échoue (EEXIST) si un jeton est déjà là, sans jamais l'écraser.
+function ecritFichier0600(cible, contenu, exclusif) {
+  const tmp = path.join(JETON_DIR, `.recu-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'wx', 0o600);
+    fs.writeSync(fd, contenu); fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
+    if (exclusif) fs.linkSync(tmp, cible); else fs.renameSync(tmp, cible);
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* déjà fermé */ } }
+    try { fs.unlinkSync(tmp); } catch { /* absent ou renommé */ }
+  }
+}
+function ecritJeton(jeton) {
+  // 1. Le jeton, exclusif : `link` échoue (EEXIST) si un jeton est déjà là, sans l'écraser.
+  try { ecritFichier0600(JETON_FICHIER, jeton + '\n', true); }
+  catch (e) { return e && e.code === 'EEXIST' && jetonPose() ? 'deja' : 'echec'; }
+  // 2. La configuration MCP qui en dépend, puis son lien dans le dossier de travail. En cas
+  // d'échec, tout est retiré : l'espace reste « pas encore relié » et une nouvelle remise passe.
+  try {
+    const conf = { mcpServers: { 'app-builder': { type: 'http', url: MCP_URL, headers: { Authorization: `Bearer ${jeton}` } } } };
+    ecritFichier0600(MCP_RUN, JSON.stringify(conf, null, 2) + '\n', false);
+    try { fs.unlinkSync(MCP_LIEN); } catch { /* absent */ }
+    fs.symlinkSync(MCP_RUN, MCP_LIEN);
+    return 'ok';
+  } catch {
+    for (const f of [MCP_LIEN, MCP_RUN, JETON_FICHIER]) { try { fs.unlinkSync(f); } catch { /* absent */ } }
+    return 'echec';
+  }
+}
+function recoitJeton(req, res) {
+  // Contrôles dans l'ordre d'I2. Corps non lu tant que l'Origin et le mode ne sont pas admis.
+  if (!origineAdmise(req)) { req.resume(); return json(res, 403, { error: 'origin' }); }
+  if (!CONCEPTION) { req.resume(); return json(res, 404, { error: 'not_conception' }); }
+  const morceaux = []; let taille = 0; let trop = false;
+  req.on('data', d => { taille += d.length; if (taille > MAX_CORPS) trop = true; else morceaux.push(d); });
+  req.on('error', () => {});
+  req.on('end', () => {
+    // Corps illisible (trop long, pas du JSON, autre type) : aucun jeton lisible → refus « token ».
+    let corps = null;
+    const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (!trop && type === 'application/json') {
+      try { corps = JSON.parse(Buffer.concat(morceaux).toString('utf8')); } catch { corps = null; }
+    }
+    morceaux.length = 0;
+    const jeton = corps && typeof corps === 'object' && !Array.isArray(corps) ? corps.token : undefined;
+    if (typeof jeton !== 'string' || !RE_JETON.test(jeton)) return json(res, 400, { error: 'invalid', field: 'token' });
+    if (!Number.isInteger(corps.spec_id) || SPEC_ID === null || corps.spec_id !== SPEC_ID) {
+      return json(res, 400, { error: 'invalid', field: 'spec_id' });
+    }
+    if (jetonPose()) return json(res, 409, { error: 'already_set' });
+    const r = ecritJeton(jeton);
+    if (r === 'deja') return json(res, 409, { error: 'already_set' });
+    if (r !== 'ok') { log('jeton App Builder : écriture impossible'); return json(res, 500, { error: 'failed' }); }
+    log('jeton App Builder reçu et rangé (valeur jamais journalisée)');
+    res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end();
+  });
+}
+
 const serveur = http.createServer((req, res) => {
   let chemin;
   try { chemin = new URL(req.url, 'http://x').pathname; } catch { res.writeHead(400); return res.end(); }
+  if (chemin === ROUTE_JETON) {
+    if (req.method === 'POST') return recoitJeton(req, res);
+    if (req.method === 'GET' || req.method === 'HEAD') return json(res, 200, etatJeton());
+    res.writeHead(405, { Allow: 'GET, HEAD, POST' }); return res.end();
+  }
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD' }); return res.end(); }
   if (chemin === '/healthz') return json(res, 200, { ok: true });
   if (chemin === '/activity') {
     if (clients.size > 0 && tourEnCours()) derniereActivite = Date.now();   // un tour en cours = activité continue
     return json(res, 200, { last_activity_ms: derniereActivite });
   }
-  const f = FICHIERS[chemin];
+  let f = (CONCEPTION ? FICHIERS_CONCEPTION : FICHIERS)[chemin];
+  // Claude se parle dans VS Code (contrat v3) : `?agent=claude` sur la page renvoie vers l'éditeur.
+  if (!CONCEPTION && f === 'index.html' && new URL(req.url, 'http://x').searchParams.get('agent') === 'claude') f = 'claude.html';
   if (!f) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('introuvable\n'); }
   fs.readFile(path.join(PUBLIC, f), (e, data) => {
     if (e) { res.writeHead(500); return res.end(); }
@@ -679,7 +773,8 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 serveur.on('upgrade', (req, socket, head) => {
   let chemin = '';
   try { chemin = new URL(req.url, 'http://x').pathname; } catch { /* refusé plus bas */ }
-  if (chemin !== '/ws') { socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); return; }
+  // En conception : aucun WebSocket d'agent (I2).
+  if (chemin !== '/ws' || CONCEPTION) { socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); return; }
   if (!origineAdmise(req)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return; }
   wss.handleUpgrade(req, socket, head, ws => {
     const c = { ws, agent: null, vue: null, file: Promise.resolve(), vivant: true };
@@ -716,4 +811,6 @@ function fin() {
 process.on('SIGTERM', fin); process.on('SIGINT', fin);
 process.on('uncaughtException', e => { log('arrêt sur erreur interne :', e && e.name); for (const a of Object.values(agents)) a.arrete(); process.exit(1); });
 
-serveur.listen(PORT, '0.0.0.0', () => log(`à l'écoute sur :${PORT}, projet ${WORK}`));
+serveur.listen(PORT, '0.0.0.0', () => log(CONCEPTION
+  ? `à l'écoute sur :${PORT}, mode conception (spec ${SPEC_ID}) : écran de conversation désactivé`
+  : `à l'écoute sur :${PORT}, projet ${WORK}`));

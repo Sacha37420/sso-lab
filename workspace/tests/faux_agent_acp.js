@@ -5,6 +5,9 @@
 //
 //   node faux_agent_acp.js claude|vibe
 //
+// verify.sh ne le lance plus que comme `vibe` : l'écran de conversation ne propose plus Claude
+// (contrat « claude-code-app-builder » v3). Le genre `claude` reste pour mémoire, inutilisé.
+//
 // Ce qu'il imite des vrais agents (constaté sur claude-agent-acp 0.81.2 et vibe-acp 2.26.1) :
 //   - modes de session : il DÉMARRE dans un mode permissif (« accept-edits », comme Vibe), où il
 //     modifie un fichier SANS demander. Le service doit le ramener au mode strict

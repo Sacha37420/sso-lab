@@ -2,13 +2,17 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # verify.sh — vérification réelle et rejouable de l'image lab-workspace (I7).
 #
-#   bash workspace/verify.sh [--sans-navigateur] [--conversation] [--garder]
+#   bash workspace/verify.sh [--sans-navigateur] [--conversation] [--conception] [--garder]
 #
 #   --conversation : ne joue que la section 10 (service de conversation avec le faux agent).
+#   --conception   : ne joue que la section 11 (espace en conception, chantier
+#                    « claude-code-app-builder », I2 : entrée, récepteur du jeton à travers la
+#                    passerelle du lab — même Caddyfile, faux forward_auth —, lab-conception).
 #
 # Couvre l'éditeur (code-server, :8080) ET le service de conversation (:8090, chantier
-# « espace-chat ») : vrais agents ACP sans identifiants réels, puis conversation complète avec
-# le faux agent de tests/faux_agent_acp.js, au niveau du protocole et en navigateur réel.
+# « espace-chat ») : vrai agent ACP (Vibe, seul assistant de cet écran ; Claude se parle dans
+# VS Code et y est refusé) sans identifiants réels, puis conversation complète avec le faux agent
+# de tests/faux_agent_acp.js, au niveau du protocole et en navigateur réel.
 # Couvre aussi l'essai du développeur (chantier « essai-dev ») : la commande `lab-essai` contre
 # le faux moteur de tests/faux_mcp.py (section 3g), et les trois tâches VS Code en navigateur
 # réel (section 7).
@@ -41,13 +45,14 @@ MEM="${WS_MEM:-2g}"; CPUS="${WS_CPUS:-1}"; PIDS="${WS_PIDS:-512}"
 P="${WS_VERIFY_PREFIX:-ws-test-image}"
 [[ "$P" =~ ^[a-z][a-z0-9-]{2,30}$ && "$P" != lab* ]] || { echo "WS_VERIFY_PREFIX invalide" >&2; exit 2; }
 CAPTURES="${WS_VERIFY_CAPTURES:-}"
-NAVIGATEUR=1; GARDER=0; CONV_SEULE=0
+NAVIGATEUR=1; GARDER=0; CONV_SEULE=0; CONC_SEULE=0
 for a in "$@"; do
   case "$a" in
     --sans-navigateur) NAVIGATEUR=0 ;;
     --garder) GARDER=1 ;;
     --conversation) CONV_SEULE=1 ;;      # section 10 seule (service de conversation, faux agent)
-    *) echo "Usage : bash workspace/verify.sh [--sans-navigateur] [--conversation] [--garder]" >&2; exit 2 ;;
+    --conception) CONC_SEULE=1 ;;        # section 11 seule (espace en conception, I2)
+    *) echo "Usage : bash workspace/verify.sh [--sans-navigateur] [--conversation] [--conception] [--garder]" >&2; exit 2 ;;
   esac
 done
 
@@ -74,7 +79,7 @@ nettoie() {
   [[ $GARDER -eq 1 ]] && { echo; echo "(--garder : conteneurs/réseaux $P-* et $TMP laissés en place)"; return; }
   local c; c="$(docker ps -aq --filter "name=^${P}-" 2>/dev/null)"
   [[ -n "$c" ]] && docker rm -f $c >/dev/null 2>&1
-  docker network rm "$P-net" "$P-net2" >/dev/null 2>&1
+  docker network rm "$P-net" "$P-net2" "$P-net3" >/dev/null 2>&1
   # Vibe pose des dossiers en lecture seule dans sa maison : rendre inscriptible avant d'effacer.
   [[ -n "${TMP:-}" && -d "$TMP" ]] && { chmod -R u+rwX "$TMP" 2>/dev/null; rm -rf "$TMP"; }
 }
@@ -122,7 +127,11 @@ verifie "Dockerfile : aucune image ni version « latest »" bash -c "! grep -nE 
 verifie "Dockerfile : aucun « curl | bash »" bash -c "! grep -vE '^[[:space:]]*#' '$ICI/Dockerfile' | grep -nE 'curl[^|]*\\|[[:space:]]*(ba)?sh'"
 verifie "contexte de build fermé (.dockerignore en liste blanche)" bash -c "head -3 '$ICI/.dockerignore' | grep -qx '\\*'"
 verifie "chat/package.json : dépendances en versions exactes" jq -e '[.dependencies[]] | length > 0 and all(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$ICI/chat/package.json"
-verifie "chat/package-lock.json : chaque paquet du verrou porte son adresse et sa somme d'intégrité" jq -e '[.packages | to_entries[] | select(.key != "") | .value | (has("integrity") and has("resolved"))] | length > 50 and all' "$ICI/chat/package-lock.json"
+verifie "chat/package-lock.json : chaque paquet du verrou porte son adresse et sa somme d'intégrité" jq -e '[.packages | to_entries[] | select(.key != "") | .value | (has("integrity") and has("resolved"))] | length >= 1 and all' "$ICI/chat/package-lock.json"
+# Claude ne passe plus par l'écran de conversation (contrat « claude-code-app-builder » v3) : le
+# service ne dépend plus que de `ws`, et aucun agent ACP Claude ne figure au verrou.
+verifie "chat/package.json : une seule dépendance, ws" jq -e '.dependencies | keys == ["ws"]' "$ICI/chat/package.json"
+verifie "chat/package-lock.json : ws seul, à la version de package.json, aucun paquet claude-agent-*" jq -e --arg v "$(jq -r .dependencies.ws "$ICI/chat/package.json")" '(.packages | keys) == ["", "node_modules/ws"] and .packages["node_modules/ws"].version == $v' "$ICI/chat/package-lock.json"
 TAILLE=$(docker image inspect "$IMAGE" --format '{{.Size}}')
 mesure "taille de l'image : $(( TAILLE / 1048576 )) Mo (contenu, compressé) — $(docker images --format '{{.Size}}' "$IMAGE" | head -1) sur disque"
 ENVIMG="$(docker image inspect "$IMAGE" --format '{{range .Config.Env}}{{println .}}{{end}}')"
@@ -178,7 +187,7 @@ cat > "$TMP/Caddyfile" <<EOF
 EOF
 chmod 644 "$TMP/Caddyfile"
 
-if [[ $CONV_SEULE -eq 0 ]]; then
+if [[ $CONV_SEULE -eq 0 && $CONC_SEULE -eq 0 ]]; then
 # ═════════════════════════════════════════════════════════════════════════════
 titre "1. Outils et enfermement (conteneur sans réseau, options d'I3)"
 SORTIE="$(docker run --rm --name "$P-outils" --network none "${ENFERME[@]}" "$IMAGE" bash -c '
@@ -198,8 +207,9 @@ SORTIE="$(docker run --rm --name "$P-outils" --network none "${ENFERME[@]}" "$IM
   echo "capeff=$(awk "/^CapEff/{print \$2}" /proc/self/status)"
   echo "nonewprivs=$(awk "/^NoNewPrivs/{print \$2}" /proc/self/status)"
   echo "fichiers_sensibles=$(find / -xdev \( -name .credentials.json -o -name .git-credentials -o -name "id_rsa*" -o -name "id_ed25519*" -o -name "*.pem" -o -name ".env" -o -name hosts.yml \) -not -path "/proc/*" -not -path "/usr/lib/code-server/*" -not -path "/usr/local/lib/node_modules/*" -not -path "/opt/uv-tools/*" -not -path "/usr/local/lib/python3*" -not -path "/etc/ssl/*" -not -path "/usr/lib/ssl/*" -not -path "/usr/share/*" -not -path "/opt/lab/extensions/*" 2>/dev/null | tr "\n" " ")"
-  echo "second_claude=$(ls -d /opt/lab/chat/node_modules/@anthropic-ai/claude-agent-sdk-* 2>/dev/null | tr "\n" " ")"
-  echo "chat_deps=$(cd /opt/lab/chat && node -p "[\"ws\",\"@agentclientprotocol/claude-agent-acp\"].map(p=>p+\"@\"+require(\"./node_modules/\"+p+\"/package.json\").version).join(\" \")" 2>&1)"
+  echo "chat_mods=$(ls /opt/lab/chat/node_modules 2>&1 | tr "\n" " ")"
+  echo "chat_ws=$(node -p "require(\"/opt/lab/chat/node_modules/ws/package.json\").version" 2>&1)"
+  echo "agent_claude=$(find /opt/lab/chat/node_modules /usr/local/lib/node_modules \( -name claude-agent-acp -o -name "claude-agent-sdk*" \) 2>/dev/null | tr "\n" " ")"
   echo "vibe_acp=$(command -v vibe-acp)"
   echo "ecrit_hors_maison=$( (touch /usr/local/bin/x 2>/dev/null && echo oui) || echo non)"
   echo "lab_essai=$(command -v lab-essai)"
@@ -222,8 +232,9 @@ grep -q '^present=' <<<"$SORTIE" && ko "présent dans l'image alors qu'interdit 
 [[ "$(val nonewprivs)" == "1" ]] && ok "no-new-privileges actif" || ko "no-new-privileges inactif"
 [[ -z "$(val maison_image)" ]] && ok "la maison de l'image est vide (rien à masquer par le montage)" || ko "la maison de l'image contient : $(val maison_image)"
 [[ -z "$(val fichiers_sensibles)" ]] && ok "aucun fichier d'identifiants dans l'image" || ko "fichiers suspects dans l'image : $(val fichiers_sensibles)"
-[[ "$(val chat_deps)" == "ws@$(jq -r .dependencies.ws "$ICI/chat/package.json") @agentclientprotocol/claude-agent-acp@$(jq -r '.dependencies["@agentclientprotocol/claude-agent-acp"]' "$ICI/chat/package.json")" ]] && ok "service de conversation : dépendances installées = versions du verrou ($(val chat_deps))" || ko "dépendances du service de conversation inattendues : $(val chat_deps)"
-[[ -z "$(val second_claude)" && -n "$(val vibe_acp)" ]] && ok "pas de second binaire claude embarqué par l'agent ACP (il pilote celui de l'image) ; vibe-acp présent" || ko "second binaire claude embarqué ($(val second_claude)) ou vibe-acp absent"
+[[ "$(val chat_mods)" == "ws " && "$(val chat_ws)" == "$(jq -r .dependencies.ws "$ICI/chat/package.json")" ]] && ok "service de conversation : seule ws est installée, à la version du verrou (ws@$(val chat_ws))" || ko "dépendances du service de conversation inattendues : $(val chat_mods)· ws@$(val chat_ws)"
+[[ -z "$(val agent_claude)" ]] && ok "aucun claude-agent-acp ni claude-agent-sdk* dans l'image (ni dans le service, ni dans les paquets npm globaux)" || ko "agent ACP Claude encore dans l'image : $(val agent_claude)"
+[[ -n "$(val vibe_acp)" ]] && ok "vibe-acp présent ($(val vibe_acp))" || ko "vibe-acp absent de l'image"
 [[ "$(val ecrit_hors_maison)" == "non" ]] && ok "coder ne peut pas écrire dans /usr/local/bin" || ko "coder peut écrire dans /usr/local/bin"
 [[ "$(val lab_essai)" == "/usr/local/bin/lab-essai" && "$(val lab_essai_aide)" == "Usage : lab-essai"* ]] && ok "lab-essai est dans le PATH et répond (--help)" || ko "lab-essai absent ou muet : $(val lab_essai) · $(val lab_essai_aide)"
 [[ "$(val lab_essai_sans_env)" == "2 0" ]] && ok "lab-essai sans variables de l'espace : code 2, pas de trace Python" || ko "lab-essai sans environnement : $(val lab_essai_sans_env)"
@@ -360,7 +371,7 @@ ENVCS="$(dx "$P-a" sh -c 'tr "\0" "\n" < /proc/$(pgrep -o -f "code-server --conf
 grep -qx 'GIT_AUTHOR_NAME=Alice Essai' <<<"$ENVCS" && grep -qx 'GIT_COMMITTER_EMAIL=alice@example.org' <<<"$ENVCS" \
   && ok "l'éditeur (donc son terminal) porte GIT_AUTHOR_*/GIT_COMMITTER_* tirés de LAB_GIT_AUTHOR_NAME/_EMAIL" || ko "auteur git non transmis à l'éditeur"
 
-titre "3f. Service de conversation : vrais agents ACP à travers le service (aucun identifiant réel)"
+titre "3f. Service de conversation : vrai agent ACP (Vibe) à travers le service (aucun identifiant réel)"
 [[ "$(dx "$P-a" curl -s -m 5 http://127.0.0.1:8090/healthz)" == '{"ok":true}' ]] && ok 'GET /healthz → 200 {"ok":true}' || ko "/healthz inattendu"
 [[ "$(dx "$P-a" curl -s -m 5 http://127.0.0.1:8090/activity)" == '{"last_activity_ms":0}' ]] && ok 'GET /activity → {"last_activity_ms":0} tant que personne ne s'"'"'est connecté' || ko "/activity inattendu : $(dx "$P-a" curl -s -m 5 http://127.0.0.1:8090/activity)"
 EP="$(dx "$P-a" sh -c 'a=$(pgrep -o -f "code-server --config"); b=$(pgrep -o -f "chat/server.js"); [ -n "$a" ] && [ -n "$b" ] && [ "$(stat -c %u /proc/$a)" = "$(stat -c %u /proc/$b)" ] && [ "$(tr "\0" "\n" < /proc/$a/environ | grep -v "^_=" | sort | sha256sum)" = "$(tr "\0" "\n" < /proc/$b/environ | grep -v "^_=" | sort | sha256sum)" ] && echo memes; readlink /proc/$b/cwd')"
@@ -371,13 +382,18 @@ grep -qi "^content-security-policy: default-src 'none'" <<<"$HP" && ok "la page 
 PG="$(dx "$P-a" sh -c 'curl -s -m 5 http://127.0.0.1:8090/; curl -s -m 5 http://127.0.0.1:8090/app.js; curl -s -m 5 http://127.0.0.1:8090/style.css')"
 grep -oE '(href|src)="[^"]*"' <<<"$PG" | grep -vE '="(style\.css|app\.js|\.\./|data:,)"' | grep -q . && ko "la page référence autre chose que ses propres fichiers" || ok "la page ne référence que style.css, app.js et ../ (l'éditeur) : URL relatives, aucun CDN"
 grep -vE '^[[:space:]]*(//|\*|/\*)' <<<"$PG" | grep -qE '(https?:)?//[a-z0-9-]+(\.[a-z0-9-]+)+' && ko "une adresse externe figure dans la page ou ses scripts" || ok "aucune adresse externe dans la page, son script ni sa feuille de style"
-N1=$(dx "$P-a" sh -c 'grep -c "^tools/list auth=OK agent=claude-code/.*sdk-ts" /tmp/faux-mcp.log'); N2=$(dx "$P-a" sh -c 'grep -c "^tools/list auth=OK agent=MistralAI-VibeCLI/" /tmp/faux-mcp.log')
-RC="$(chat "$P-a" ouvre claude)"; qc() { jq -r "$1" <<<"$RC"; }
-[[ "$(qc '.agent.state + " " + .agent.info.name')" == "ready @agentclientprotocol/claude-agent-acp" ]] \
-  && ok "Claude : « initialize » ACP v1 à travers le service → $(qc '.agent.info.name')@$(qc '.agent.info.version') (en $(qc .ms) ms, session comprise)" || { ko "Claude : l'agent ACP ne démarre pas à travers le service"; info "$RC"; }
-[[ "$(qc '.session.mode.current')" == default ]] && ok "Claude : conversation ouverte dans /work/demo-app, mode « default » (demander avant d'agir)" || { ko "Claude : conversation non ouverte ou mode inattendu"; info "$RC"; }
-[[ "$(dx "$P-a" sh -c 'grep -c "^tools/list auth=OK agent=claude-code/.*sdk-ts" /tmp/faux-mcp.log')" -gt "$N1" ]] \
-  && ok "Claude : en mode ACP, il joint le MCP « lab » déclaré dans la maison avec le jeton de l'environnement (vu par le faux serveur)" || ko "Claude en mode ACP n'a pas joint le MCP du lab"
+# Claude n'est plus proposé dans l'écran de conversation (contrat « claude-code-app-builder » v3) :
+# il se parle dans VS Code. La page renvoie vers l'éditeur, le service refuse de l'ouvrir.
+PC="$(dx "$P-a" curl -s -m 5 'http://127.0.0.1:8090/?agent=claude')"
+contient "$PC" "Claude se parle dans VS Code : rouvrez depuis lab-admin, bouton « Claude »" && contient "$PC" 'href="../"' && contient "$PC" 'href="./?agent=vibe"' \
+  && ok "GET /?agent=claude → page de renvoi vers VS Code (lien ../ vers l'éditeur, lien ./?agent=vibe)" || { ko "?agent=claude ne sert pas la page de renvoi"; info "$(head -c 300 <<<"$PC")"; }
+grep -q '<script' <<<"$PC" && ko "la page de renvoi porte un script" || ok "la page de renvoi n'a aucun script (donc aucune connexion WebSocket)"
+grep -oE '(href|src)="[^"]*"' <<<"$PC" | grep -vE '="(conception\.css|\.\./|\./\?agent=vibe|data:,)"' | grep -q . && ko "la page de renvoi référence autre chose que ses propres fichiers" || ok "la page de renvoi ne référence que conception.css, ../ et ./?agent=vibe (URL relatives)"
+[[ "$(dx "$P-a" curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:8090/conception.css)" == 200 ]] && ok "sa feuille de style est servie (conception.css)" || ko "conception.css non servie"
+RK="$(chat "$P-a" ouvre claude)"
+[[ "$(jq -r '[.erreurs[0].what, .erreurs[0].code, .erreurs[0].message, (.session == null), (.agent == null), (.erreurs | length)] | map(tostring) | join(" ")' <<<"$RK")" == "open agent_inconnu  true true 1" ]] \
+  && ok "négatif — « open » avec l'agent claude : refusé (error open agent_inconnu, message vide), aucun agent ni conversation" || { ko "« open » claude non refusé"; info "$RK"; }
+N2=$(dx "$P-a" sh -c 'grep -c "^tools/list auth=OK agent=MistralAI-VibeCLI/" /tmp/faux-mcp.log')
 RV="$(chat "$P-a" ouvre vibe)"; qv() { jq -r "$1" <<<"$RV"; }
 [[ "$(qv '.agent.state + " " + .agent.info.name')" == "ready @mistralai/mistral-vibe" ]] \
   && ok "Vibe : « initialize » ACP v1 à travers le service → $(qv '.agent.info.name')@$(qv '.agent.info.version') (en $(qv .ms) ms, session comprise)" || { ko "Vibe : l'agent ACP ne démarre pas à travers le service"; info "$RV"; }
@@ -385,17 +401,17 @@ RV="$(chat "$P-a" ouvre vibe)"; qv() { jq -r "$1" <<<"$RV"; }
 [[ "$(qv '.session.trust')" == untrusted ]] && ok "Vibe : dossier « non approuvé » signalé à la page (elle propose de lui faire confiance, comme le terminal)" || info "Vibe : état de confiance du dossier = $(qv '.session.trust')"
 [[ "$(dx "$P-a" sh -c 'grep -c "^tools/list auth=OK agent=MistralAI-VibeCLI/" /tmp/faux-mcp.log')" -gt "$N2" ]] \
   && ok "Vibe : en mode ACP, il joint le MCP « lab » déclaré dans la maison avec le jeton de l'environnement" || ko "Vibe en mode ACP n'a pas joint le MCP du lab"
-[[ "$(qc .activite)$(qv .activite)" == 00 ]] && ok "ouvrir une conversation sans rien échanger ne compte pas comme activité (/activity reste à 0)" || ko "l'ouverture seule a compté comme activité"
+[[ "$(jq -r .activite <<<"$RK")$(qv .activite)" == 00 ]] && ok "ouvrir une conversation sans rien échanger ne compte pas comme activité (/activity reste à 0)" || ko "l'ouverture seule a compté comme activité"
 JS="$(docker logs "$P-a" 2>&1 | grep -F '[lab-chat]')"
-FUITE=0; for motif in "$JETON_MCP" "$JETON_GH" identifiant-factice; do contient "$JS$RC$RV" "$motif" && { FUITE=1; ko "« $motif » apparaît dans le journal du service ou dans ce qu'il envoie à la page"; }; done
+FUITE=0; for motif in "$JETON_MCP" "$JETON_GH" identifiant-factice; do contient "$JS$RK$RV" "$motif" && { FUITE=1; ko "« $motif » apparaît dans le journal du service ou dans ce qu'il envoie à la page"; }; done
 [[ $FUITE -eq 0 ]] && ok "ni jeton ni identifiant factice dans le journal du service, ni dans ce qu'il envoie à la page"
-[[ "$(sommes)" == "$AVANT" ]] && ok "identifiants factices de la maison inchangés après le passage des deux agents (sha256)" || ko "un fichier d'identifiants a changé"
-mesure "deux agents ACP lancés, une conversation ouverte chacun : $(mem_mo "$P-a") Mo (RSS : $(dx "$P-a" ps -eo rss,args --sort=-rss | awk '/claude-agent-acp/{a+=$1} $2=="/usr/local/bin/claude"{c+=$1} /vibe-acp/{v+=$1} /chat\/server.js/{s+=$1} END{printf "service %d Mo, agent Claude %d + claude %d Mo, vibe-acp %d Mo", s/1024, a/1024, c/1024, v/1024}'))"
+[[ "$(sommes)" == "$AVANT" ]] && ok "identifiants factices de la maison inchangés après le passage de l'agent (sha256)" || ko "un fichier d'identifiants a changé"
+mesure "agent ACP Vibe lancé, une conversation ouverte : $(mem_mo "$P-a") Mo (RSS : $(dx "$P-a" ps -eo rss,args --sort=-rss | awk '/vibe-acp/{v+=$1} /chat\/server.js/{s+=$1} END{printf "service %d Mo, vibe-acp %d Mo", s/1024, v/1024}'))"
 # Les mesures « au repos » de la section 6 se font sans agent : le service est tué, ses agents
 # s'arrêtent avec lui (entrée fermée), l'entrée le relance.
 dx "$P-a" sh -c 'pkill -KILL -f "^node /opt/lab/chat/server.js"'; sleep 4
 RESTES="$(dx "$P-a" sh -c 'ps -eo args | grep -E "claude-agent-acp|vibe-acp|^/usr/local/bin/claude " | grep -v grep')"
-[[ -z "$RESTES" ]] && ok "service tué : aucun processus d'agent ne lui survit (ni l'agent ACP, ni le claude qu'il pilote, ni vibe-acp)" || { ko "des agents survivent à l'arrêt du service"; info "$RESTES"; }
+[[ -z "$RESTES" ]] && ok "service tué : aucun processus d'agent ne lui survit (ni vibe-acp, ni aucun agent ou claude lancé par le service)" || { ko "des agents survivent à l'arrêt du service"; info "$RESTES"; }
 attend_sante "$P-a" 30 8090 >/dev/null && ok "… et l'entrée relance le service" || ko "service de conversation non relancé"
 
 titre "3g. Essai du développeur : la commande lab-essai contre le faux moteur (contrat « essai-dev », I3)"
@@ -472,16 +488,13 @@ contient "$(docker logs "$P-b" 2>&1)" "LAB_MCP_URL absente" && ok "… et l'abse
 [[ ! -e "$TMP/maison-bob/.claude.json" && ! -e "$TMP/maison-bob/.vibe/config.toml" ]] && ok "… sans déclaration MCP écrite (rien à déclarer)" || ko "déclaration MCP écrite sans URL"
 # Maison vide, donc AUCUN identifiant d'assistant : ce que le service en dit à la page.
 if attend_sante "$P-b" 30 8090 >/dev/null; then
-  RB="$(chat "$P-b" ouvre claude)"
-  [[ "$(jq -r '.agent.state + " " + .agent.auth + " " + (.session != null | tostring)' <<<"$RB")" == "ready none true" ]] \
-    && ok "sans identifiants — Claude : l'agent annonce « non connecté », le service le transmet à la page (auth = none), sans rien inventer" || { ko "sans identifiants — Claude : état inattendu"; info "$RB"; }
   RB="$(chat "$P-b" ouvre vibe)"
   [[ "$(jq -r '.agent.state + " " + .agent.auth + " " + (.session == null | tostring) + " " + .erreurs[0].code' <<<"$RB")" == "ready none true auth" ]] \
     && ok "sans identifiants — Vibe : conversation refusée par l'agent (clé absente), le service le transmet à la page (auth = none)" || { ko "sans identifiants — Vibe : état inattendu"; info "$RB"; }
-  # Plus aucune page ouverte : les agents inoccupés sont arrêtés (délai ramené à 5 s pour l'essai).
+  # Plus aucune page ouverte : l'agent inoccupé est arrêté (délai ramené à 5 s pour l'essai).
   for _ in $(seq 1 25); do dx "$P-b" sh -c 'ps -eo args | grep -E "claude-agent-acp|vibe-acp|^/usr/local/bin/claude " | grep -qv grep' || break; sleep 2; done
   RESTES="$(dx "$P-b" sh -c 'ps -eo args | grep -E "claude-agent-acp|vibe-acp|^/usr/local/bin/claude " | grep -v grep')"
-  [[ -z "$RESTES" && "$(docker logs "$P-b" 2>&1 | grep -c 'inactif, arrêté')" -ge 2 ]] && ok "agents sans page ouverte ni tour en cours : arrêtés par le service, aucun processus ne reste (la mémoire est rendue à l'espace)" || { ko "agents inoccupés non arrêtés"; info "$RESTES"; }
+  [[ -z "$RESTES" && "$(docker logs "$P-b" 2>&1 | grep -c 'agent vibe : inactif, arrêté')" -ge 1 ]] && ok "agent sans page ouverte ni tour en cours : arrêté par le service, aucun processus ne reste (la mémoire est rendue à l'espace)" || { ko "agent inoccupé non arrêté"; info "$RESTES"; }
 else ko "second espace : le service de conversation ne répond pas"; fi
 IPB="$(docker inspect "$P-b" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')"
 joint() { dx "$P-a" timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null; }
@@ -607,16 +620,18 @@ R="$(dx "$P-a" timeout 60 lab-essai status 2>&1)"; RC=$?
 docker rm -f "$P-a" >/dev/null 2>&1
 fi   # fin des sections 1 à 9 (sautées avec --conversation)
 
+if [[ $CONC_SEULE -eq 0 ]]; then
 # ═════════════════════════════════════════════════════════════════════════════
 titre "10. Service de conversation : conversation complète avec le faux agent ACP"
-# Espace « carol » : les deux assistants sont remplacés par tests/faux_agent_acp.js (aucun
+# Espace « carol » : Vibe, seul assistant de l'écran de conversation (Claude se parle dans VS Code,
+# contrat « claude-code-app-builder » v3), est remplacé par tests/faux_agent_acp.js (aucun
 # identifiant, aucun appel à un fournisseur). Espace « dan » : le service de conversation ne
 # peut pas démarrer (port invalide) — l'éditeur doit démarrer quand même.
 HC="$TMP/maison-carol"; mkdir -p "$HC" "$TMP/maison-dan" "$TMP/work/autre-app"
 rm -f "$W/essai-chat.txt"
 docker run -d --name "$P-c" --network "$P-net" "${ENFERME[@]}" -v "$HC:/home/coder" -v "$W:/work/demo-app" -v "$ICI/tests:/t:ro" \
   -e LAB_UID=carol -e LAB_APP=demo-app -e LAB_MCP_URL=https://lab.exemple.test/mcp -e LAB_MCP_TOKEN="$JETON_MCP" -e GH_TOKEN="$JETON_GH" \
-  -e FAUX_AGENT_DIR=/tmp/faux-agent -e 'LAB_CHAT_CMD_CLAUDE=["node","/t/faux_agent_acp.js","claude"]' -e 'LAB_CHAT_CMD_VIBE=["node","/t/faux_agent_acp.js","vibe"]' "$IMAGE" >/dev/null
+  -e FAUX_AGENT_DIR=/tmp/faux-agent -e 'LAB_CHAT_CMD_VIBE=["node","/t/faux_agent_acp.js","vibe"]' "$IMAGE" >/dev/null
 docker run -d --name "$P-d" --network "$P-net2" "${ENFERME[@]}" -v "$TMP/maison-dan:/home/coder" -v "$TMP/work/autre-app:/work/autre-app" \
   -e LAB_UID=dan -e LAB_APP=autre-app -e LAB_CHAT_PORT=70000 "$IMAGE" >/dev/null
 if attend_sante "$P-c" 90 8090 >/dev/null && attend_sante "$P-c" 90 >/dev/null; then ok "espace carol : éditeur (8080) et service de conversation (8090) répondent"; else ko "espace carol : un des deux services ne répond pas"; docker logs "$P-c" 2>&1 | tail -8; fi
@@ -644,7 +659,7 @@ T0=$(date +%s%N); docker stop -t 10 "$P-d" >/dev/null; T1=$(( ($(date +%s%N) - T
 (( T1 < 8000 )) && ok "arrêt de l'espace : SIGTERM transmis aux deux services, conteneur arrêté en ${T1} ms (sans attendre le SIGKILL)" || ko "l'espace met ${T1} ms à s'arrêter"
 docker rm -f "$P-d" >/dev/null 2>&1
 
-titre "10b. Protocole : flux, outil, autorisations, arrêt, coupure, reprise, bascule — et /activity"
+titre "10b. Protocole (Vibe) : flux, outil, autorisations, arrêt, coupure, reprise, Claude refusé — et /activity"
 remise_a_zero() {   # état neuf : plus de conversation gardée, service relancé par l'entrée
   dx "$P-c" sh -c 'rm -rf /tmp/faux-agent /work/demo-app/essai-chat.txt; pkill -KILL -f "^node /opt/lab/chat/server.js"'; sleep 1
   attend_sante "$P-c" 30 8090 >/dev/null
@@ -659,7 +674,7 @@ else
   vrai "I1 /activity — cas 2, tour en cours : activité continue (écart avec l'instant présent : $(q .activite_tour.ecart_ms) ms)" '.activite_tour.ecart_ms < 300' '.activite_tour'
   vrai "I1 /activity — cas 3, client connecté sans échange : la valeur ne bouge plus (figée depuis $(q .activite_fige.retard_ms) ms)" '.activite_fige.identique and .activite_fige.retard_ms >= 2400' '.activite_fige'
   vrai "I1 /activity — tour en cours mais plus aucun client : la valeur ne bouge plus (un tour ne tient pas l'espace ouvert sans personne)" '.activite_sans_client' '.activite_sans_client'
-  vrai "conversation ouverte en mode strict, « tout accepter » inactif" '.mode_initial.current == "default" and .auto_initial == false' '{mode_initial, auto_initial}'
+  vrai "conversation Vibe ouverte en mode strict (« ask »), « tout accepter » inactif" '.mode_initial.current == "ask" and .auto_initial == false' '{mode_initial, auto_initial}'
   vrai "texte au fil de l'eau ($(q .flux.morceaux) morceaux), réflexion, fin de tour" '.flux.morceaux >= 5 and (.flux.texte | endswith("Voilà.")) and .flux.fin == "end_turn" and .flux.reflexion' '.flux'
   vrai "appel d'outil : titre, genre, états successifs pending → in_progress → completed, contenu" '.outil.genre == "read" and .outil.etat == "completed" and (.outil.etats_vus | index("in_progress") != null) and (.outil.contenu | contains("Feuille de route"))' '.outil'
   vrai "demande d'autorisation présentée (options de l'agent, modification lisible) et en attente tant qu'on ne répond pas" '.perm_demandee and .perm_attend and .perm.outil_diff == "diff" and .perm.options == ["allow_once","allow_always","reject_once"]' '{perm, perm_attend}'
@@ -671,19 +686,21 @@ else
   vrai "plan : un seul plan, mis à jour sur place" '.plan.plans == 1 and .plan.etats == ["completed","completed","completed"]' '.plan'
   vrai "« tout accepter » : activé pour la conversation, l'accord est donné pour cette fois seulement et marqué automatique ; désactivé, on redemande" '.auto.etat == "selected" and .auto.auto and .auto.choix == "oui" and .auto.redemande' '.auto'
   vrai "arrêt pendant une demande : la demande reçoit « cancelled » (règle ACP)" '.auto.arret_annule_demande.perm == "cancelled" and .auto.arret_annule_demande.fin == "cancelled"' '.auto.arret_annule_demande'
-  vrai "nouvelle conversation : vide, mode strict, « tout accepter » NON repris" '.nouvelle.vide and .nouvelle.auto == false and .nouvelle.mode == "default"' '.nouvelle'
+  vrai "nouvelle conversation : vide, mode strict, « tout accepter » NON repris" '.nouvelle.vide and .nouvelle.auto == false and .nouvelle.mode == "ask"' '.nouvelle'
   vrai "conversations précédentes du projet listées, la plus récente d'abord" '(.liste | length) == 2 and .liste[0].titre == "seconde conversation" and .liste[1].premiere' '.liste'
-  vrai "reprise d'une conversation : historique rejoué par l'agent ($(q '.reprise.messages_utilisateur | length') messages, $(q .reprise.outils) outils), mode strict réimposé, « tout accepter » non repris, suite possible" '(.reprise.messages_utilisateur | length) == 10 and .reprise.outils == 6 and .reprise.auto == false and .reprise.mode == "default" and .reprise.suite == "end_turn" and .reprise.inconnue_donne_neuve' '.reprise'
-  vrai "bascule vers l'autre assistant : conversation Vibe en mode « ask »" '.bascule.agent == "vibe" and .bascule.mode == "ask" and (.bascule.texte | contains("faux agent **vibe**"))' '.bascule'
+  vrai "reprise d'une conversation : historique rejoué par l'agent ($(q '.reprise.messages_utilisateur | length') messages, $(q .reprise.outils) outils), mode strict réimposé, « tout accepter » non repris, suite possible" '(.reprise.messages_utilisateur | length) == 10 and .reprise.outils == 6 and .reprise.auto == false and .reprise.mode == "ask" and .reprise.suite == "end_turn" and .reprise.inconnue_donne_neuve' '.reprise'
+  vrai "négatif — « open » avec l'agent claude dans une conversation ouverte : refusé (error open agent_inconnu, message vide)" '.claude_refuse.what == "open" and .claude_refuse.code == "agent_inconnu" and .claude_refuse.message == "" and .claude_refuse.erreurs == 1' '.claude_refuse'
+  vrai "… et la conversation Vibe reste intacte : même conversation, même assistant, mode « ask », la suite répond" '.claude_refuse.meme and .claude_refuse.agent == "vibe" and .claude_refuse.mode == "ask" and .claude_refuse.items_gardes and .claude_refuse.fin == "end_turn" and (.claude_refuse.texte | contains("faux agent **vibe**"))' '.claude_refuse'
 fi
 JA="$(dx "$P-c" cat /tmp/faux-agent/journal.log 2>/dev/null)"
-grep -qx "claude env cwd=/work/demo-app LAB_APP=demo-app LAB_UID=carol jeton_mcp=present claude_exe=/usr/local/bin/claude" <<<"$JA" \
-  && ok "vu par l'agent : lancé dans /work/demo-app avec l'environnement de l'espace (jeton présent) et CLAUDE_CODE_EXECUTABLE = le claude de l'image" || { ko "environnement de l'agent inattendu"; info "$(grep ' env ' <<<"$JA")"; }
-grep -q "^claude new cwd=/work/demo-app mcpServers=0" <<<"$JA" && ok "vu par l'agent : session/new avec cwd = /work/demo-app, sans serveur MCP ajouté (ceux de la maison s'appliquent)" || ko "session/new inattendu"
-if [[ "$(grep -c '^claude set_mode default$' <<<"$JA")" -ge 3 && "$(grep -c '^vibe set_mode ask$' <<<"$JA")" -ge 1 ]] && ! grep -q "SANS demande" <<<"$JA"; then
+grep -q "^vibe env cwd=/work/demo-app LAB_APP=demo-app LAB_UID=carol jeton_mcp=present " <<<"$JA" \
+  && ok "vu par l'agent : Vibe lancé dans /work/demo-app avec l'environnement de l'espace (jeton présent)" || { ko "environnement de l'agent inattendu"; info "$(grep ' env ' <<<"$JA")"; }
+grep -q '^claude ' <<<"$JA" && ko "un agent « claude » a été lancé par le service" || ok "vu par l'agent : aucun agent « claude » lancé (le service n'a que Vibe)"
+grep -q "^vibe new cwd=/work/demo-app mcpServers=0" <<<"$JA" && ok "vu par l'agent : session/new avec cwd = /work/demo-app, sans serveur MCP ajouté (ceux de la maison s'appliquent)" || ko "session/new inattendu"
+if [[ "$(grep -c '^vibe set_mode ask$' <<<"$JA")" -ge 4 ]] && ! grep -q "SANS demande" <<<"$JA"; then
   ok "vu par l'agent : mode strict imposé à chaque ouverture et reprise (le faux agent démarre en mode permissif, comme Vibe) ; aucune modification sans demande"
 else ko "mode strict non imposé"; info "$(grep -E 'set_mode|SANS' <<<"$JA" | sort | uniq -c | tr '\n' ' ')"; fi
-[[ "$(grep -c 'ajout du faux agent (claude)' "$W/essai-chat.txt" 2>/dev/null)" == 2 ]] && ok "le fichier du projet n'a été modifié que pour les deux accords donnés (essai-chat.txt, 2 ajouts ; refus et arrêt n'écrivent rien)" || ko "essai-chat.txt inattendu : $(tr '\n' '|' < "$W/essai-chat.txt" 2>/dev/null)"
+[[ "$(grep -c 'ajout du faux agent (vibe)' "$W/essai-chat.txt" 2>/dev/null)" == 2 ]] && ok "le fichier du projet n'a été modifié que pour les deux accords donnés (essai-chat.txt, 2 ajouts ; refus et arrêt n'écrivent rien)" || ko "essai-chat.txt inattendu : $(tr '\n' '|' < "$W/essai-chat.txt" 2>/dev/null)"
 JS="$(docker logs "$P-c" 2>&1 | grep -F '[lab-chat]')"
 FUITE=0; for motif in morceau Bonjour "faux agent" essai-chat "git status" "seconde conversation" "$JETON_MCP" "$JETON_GH"; do contient "$JS" "$motif" && { FUITE=1; ko "le journal du service contient « $motif »"; }; done
 [[ $FUITE -eq 0 ]] && ok "journal du service : cycle de vie seulement ($(wc -l <<<"$JS") lignes), aucun contenu de conversation, aucun jeton"
@@ -732,7 +749,7 @@ if [[ $NAVIGATEUR -eq 1 ]] && docker image inspect "$NAV_IMAGE" >/dev/null 2>&1;
       PARASITES="$(n '(.erreurs + .console)[]' | grep -vE 'WebSocket connection to .* failed|ERR_CONNECTION_REFUSED|ERR_NAME_NOT_RESOLVED|^50[234] ' || true)"
       if [[ -z "$PARASITES" ]]; then ok "$LARG px : aucune erreur de page ni de politique de contenu (hors tentatives de reconnexion pendant la coupure provoquée)"; else ko "$LARG px : erreurs dans la page"; info "$PARASITES"; fi
       [[ "$(n .sockets)" -ge 3 ]] && ok "$LARG px : $(n .sockets) WebSockets ouverts au fil des coupures et rechargements, tous sous le préfixe" || ko "$LARG px : reconnexions non observées"
-      [[ "$(n .dernierAgent)" == "?agent=claude" ]] && ok "$LARG px : sans ?agent=, la page rouvre le dernier assistant utilisé" || ko "$LARG px : dernier assistant non repris ($(n .dernierAgent))"
+      [[ "$(n .dernierAgent)" == "?agent=vibe" ]] && ok "$LARG px : sans ?agent=, la page rouvre le dernier assistant utilisé (Vibe)" || ko "$LARG px : dernier assistant non repris ($(n .dernierAgent))"
     fi
     docker rm -f "$P-nav" >/dev/null 2>&1
   done
@@ -742,6 +759,10 @@ else
   titre "10c. Navigateur réel"
   info "non lancé (--sans-navigateur, ou image $NAV_IMAGE absente) : la conversation n'est prouvée qu'au niveau du protocole"
 fi
+
+fi   # fin de la section 10 (sautée avec --conception)
+
+[[ $CONV_SEULE -eq 0 ]] && source "$ICI/tests/conception.sh"   # section 11 (I2)
 
 # ═════════════════════════════════════════════════════════════════════════════
 printf '\n\033[1m── Bilan\033[0m\n'

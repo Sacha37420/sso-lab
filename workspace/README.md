@@ -7,8 +7,13 @@ des conteneurs, leurs réseaux, l'acheminement par Caddy et le contrôle d'accè
 
 L'espace porte deux services, lancés côte à côte par l'entrée et indépendants l'un de l'autre :
 l'**éditeur** (code-server, `:8080`) et le **service de conversation** (`chat/`, `:8090`) — une page
-pensée pour le téléphone où l'on ne voit que la conversation avec Claude Code ou Mistral Vibe
-(chantier « espace-chat »). Voir « Le service de conversation » plus bas.
+pensée pour le téléphone où l'on ne voit que la conversation avec Mistral Vibe (chantier
+« espace-chat »). Voir « Le service de conversation » plus bas.
+
+**Claude se parle dans VS Code** (contrat « claude-code-app-builder » v3, décision du propriétaire
+du 2026-12-04) : par l'extension **officielle** d'Anthropic, dans une disposition « conversation »
+de l'éditeur qui n'affiche qu'elle (`?workspace=/tmp/lab-ws/conversation.code-workspace`). L'agent
+ACP de Claude (Agent SDK) n'est plus dans l'image. Voir « Disposition « conversation » » plus bas.
 
 ## Ce que contient l'image
 
@@ -24,9 +29,11 @@ pensée pour le téléphone où l'on ne voit que la conversation avec Claude Cod
 | Extension Python | `ms-python.python@2026.4.0` (Open VSX) | `/opt/lab/extensions` |
 | Service de conversation | `chat/server.js` + page statique | `/opt/lab/chat` |
 | … son WebSocket | `ws@8.21.3` (npm, verrou `chat/package-lock.json`) | `/opt/lab/chat/node_modules` |
-| … agent ACP de Claude | `@agentclientprotocol/claude-agent-acp@0.81.2` (npm, même verrou), **sans** ses dépendances optionnelles | `/opt/lab/chat/node_modules` |
 | … agent ACP de Vibe | `vibe-acp`, fourni par `mistral-vibe` | `/usr/local/bin/vibe-acp` |
 | Commande `lab-essai` | `bin/lab-essai` (Python de l'image, bibliothèque standard seule) | `/usr/local/bin/lab-essai` |
+| Extension Claude Code | `Anthropic.claude-code@2.1.296` (Open VSX, `linux-x64`, publiée le 2026-10-09, sha256 vérifié), **intégrée** à code-server, non modifiée ; elle lance son propre binaire `resources/native-binary/claude` (2.1.296, comme le CLI) | `/usr/lib/code-server/lib/vscode/extensions/anthropic.claude-code` |
+| Disposition « conversation » | `vscode/lab-conversation/` (extension `lab.lab-conversation`, sans dépendance) | `/usr/lib/code-server/lib/vscode/extensions/lab-conversation` |
+| Commande `lab-conception` | `bin/lab-conception` (bash) | `/usr/local/bin/lab-conception` |
 | Tâches VS Code de l'essai | `vscode/lab-essai/` (extension `lab.lab-essai`, sans dépendance) | `/usr/lib/code-server/lib/vscode/extensions/lab-essai` |
 | git, openssh-client, curl, jq, tini, nano, less | paquets Debian 12 | — |
 
@@ -86,6 +93,7 @@ docker run -d --name ws-alice \
 | `LAB_MCP_URL` | attendue | adresse du MCP du lab. `https://` obligatoire (`http://` admis seulement en boucle locale). Absente : avertissement, aucune déclaration, l'éditeur démarre. |
 | `LAB_MCP_TOKEN` | attendue | jeton d'espace (I5). **Jamais lu ni écrit par l'entrée** — voir plus bas. |
 | `GH_TOKEN` | attendue | jeton GitHub du dev. Lu par `gh` et par `git` au moment de l'appel, jamais écrit. |
+| `LAB_WS_MODE` | facultative | `projet` (défaut) ou `conception` — voir « Mode conception ». |
 | `LAB_GIT_AUTHOR_NAME`, `LAB_GIT_AUTHOR_EMAIL` | facultatives | auteur des commits (mêmes noms qu'en I4). Exportées en `GIT_AUTHOR_*` / `GIT_COMMITTER_*` vers l'éditeur et son terminal — rien sur disque. Ignorées si le dev a mis `user.name` / `user.email` dans son `~/.gitconfig`. Sans elles ni réglage du dev, `git commit` demande une identité. |
 
 Une variable obligatoire absente ou invalide, un projet non monté, une `LAB_MCP_URL` mal formée :
@@ -261,7 +269,6 @@ cette page (WebSocket) et un **agent ACP v1 sur stdio** :
 
 | `?agent=` | Agent lancé | Reçoit le MCP `lab` par… |
 |---|---|---|
-| `claude` | `claude-agent-acp`, qui pilote le `claude` de l'image (`CLAUDE_CODE_EXECUTABLE`) | `~/.claude.json` (l'agent charge les réglages « user ») |
 | `vibe` | `vibe-acp` | `~/.vibe/config.toml` |
 
 Les deux agents travaillent dans `/work/<app>`, avec l'environnement de l'espace (donc
@@ -275,7 +282,7 @@ Les deux agents travaillent dans `/work/<app>`, avec l'environnement de l'espace
 |---|---|
 | `GET /healthz` | `200 {"ok": true}` |
 | `GET /activity` | `200 {"last_activity_ms": <époque en ms>}` — voir ci-dessous ; `0` tant qu'il ne s'est rien passé |
-| `GET /` | la page ; `?agent=claude\|vibe`, sinon le dernier utilisé, sinon `claude` |
+| `GET /` | la page de Vibe ; `?agent=claude` rend une page fixe « Claude se parle dans VS Code : rouvrez depuis lab-admin, bouton « Claude » » (lien `../`) ; un `open` d'un autre agent que `vibe` reçoit l'erreur `agent_inconnu` |
 | `GET /app.js`, `/style.css` | ses deux fichiers |
 | WebSocket `/ws` | le fil de la conversation. **403** si l'`Origin` ne désigne pas l'hôte public (`X-Forwarded-Host`, à défaut `Host`), ou s'il est absent |
 
@@ -334,13 +341,127 @@ complet : état + éléments), `item` / `append` / `patch` (éléments du fil : 
 | `LAB_CHAT_PORT` | port d'écoute (défaut 8090 ; le contrat fixe 8090, ne sert qu'aux essais) |
 | `LAB_CHAT_CMD_CLAUDE`, `LAB_CHAT_CMD_VIBE` | commande de l'agent, en tableau JSON — **essais seulement** (faux agent de `tests/`). Posées par qui lance le conteneur, donc hors de portée d'une page |
 
+## Disposition « conversation » (contrat `claude-code-app-builder` v3, I2)
+
+L'entrée écrit, **à chaque démarrage et dans les deux modes**, `CONV` =
+`/tmp/lab-ws/conversation.code-workspace` : un espace de travail VS Code dont le dossier est le
+dossier de travail (`/work/<app>` ou `/work/conception`) et dont les réglages masquent barre
+d'activité, barre d'état, minicarte, fil d'Ariane, astuces et page d'accueil (onglets « simples »).
+Le moteur l'ouvre par `?workspace=CONV` (cible `conversation`). CONV vit dans `/tmp` du conteneur :
+**jamais dans la maison** (les réglages utilisateur restent ceux de VS Code complet) ni dans le dépôt.
+
+Ce que des réglages ne savent pas faire est fait par l'extension intégrée **`lab-conversation`**, et
+**seulement** quand l'espace de travail ouvert est CONV : fermer barre latérale, panneau, barre
+latérale secondaire et éditeurs restaurés, puis ouvrir la conversation de l'extension d'Anthropic
+(`claude-vscode.editor.open`) dans la zone principale et réunir les groupes (pleine largeur). Un
+bouton **« Ouvrir VS Code complet »** (barre de titre de l'éditeur, et palette) rouvre la même
+fenêtre sur `?folder=<dossier de travail>`. VS Code complet n'est pas touché.
+
+L'extension `Anthropic.claude-code` est **intégrée** à code-server (comme `lab-essai`), pas dans
+`/opt/lab/extensions` : ce dossier n'est recopié dans la maison qu'au tout premier démarrage, un dev
+déjà installé ne l'aurait jamais eue. Elle lance **son propre binaire** (même version 2.1.296 que le
+CLI de l'image, aucun des deux modifié) : l'image passe de 2,61 à 2,94 Go (agent ACP de Claude retiré compris).
+
+Limites constatées : à 390 px, la disposition tient (aucun défilement horizontal, conversation en
+pleine largeur) ; la tenue de la zone de saisie au-dessus du clavier virtuel dépend de code-server et
+n'est pas prouvable en navigateur sans écran tactile réel — à voir sur téléphone (test transverse).
+Les webviews de VS Code exigent un contexte sûr (https) : en http hors `localhost`, la conversation
+reste blanche (`crypto.subtle` absent) — sans effet en service (https), mais à savoir pour un essai.
+
+## Mode conception : Claude Code relié à une spec App Builder (I2)
+
+Le même conteneur `ws-<uid>` peut être ouvert **sans projet**, relié à une spécification d'App
+Builder (`POST /mcp/api/design/workspace` du moteur).
+
+**Ce que le moteur pose** (I1) — et rien d'autre : la maison sur `/home/coder`, deux tmpfs
+(`/work/conception` 0755 et `/run/lab-conception` **0700**, tous deux à l'uid/gid 1000), et
+l'environnement `LAB_UID`, `LAB_WS_MODE=conception`, `LAB_DESIGN_SPEC_ID=<id>`,
+`LAB_APP_BUILDER_MCP_URL=https://<DOMAIN>/app-builder-api/api/mcp/`. Un espace projet reçoit en
+plus `LAB_WS_MODE=projet` (absente = `projet`, comportement inchangé) ; toute autre valeur : code 64.
+
+**Ce que fait l'entrée** : refuse (code 64, rien écrit) un `LAB_DESIGN_SPEC_ID` qui n'est pas un
+entier ≥ 1, une URL qui n'est pas `https://` (boucle locale exceptée), un des deux dossiers qui
+n'est pas un **tmpfs propre** (un dossier de l'hôte monté en bind est refusé, même pris sur le `/tmp`
+en tmpfs de l'hôte) ou un `/run/lab-conception` qui n'est pas 0700 à `coder`. Elle écrit
+`/work/conception/LISEZMOI.md` (sans secret) et CONV, et ouvre l'éditeur **sur CONV**. **Rien de
+propre à la conception dans la maison** : ni règles du lab, ni déclaration MCP, ni configuration
+Vibe. Seule la copie des extensions au tout premier démarrage est commune aux deux modes.
+
+**Attente puis conversation** : tant que le jeton n'est pas remis, `lab-conversation` affiche
+« En attente d'App Builder… » (avec « Ouvrir VS Code complet ») ; dès que le jeton et la
+configuration MCP sont là (présence des fichiers, jamais leur contenu), elle ouvre la conversation.
+
+**Récepteur du jeton** — service `:8090`, donc `/ws/<uid>/_chat/api/app-builder-token` par la
+passerelle (même `forward_auth`, aucun changement du `Caddyfile`) :
+
+| Route | Réponse |
+|---|---|
+| `GET api/app-builder-token` | `200 {"mode": "conception"\|"projet", "spec_id": <id>\|null, "set": <bool>}` — jamais le jeton ni son préfixe |
+| `POST api/app-builder-token`, `{"token": "abt_…", "spec_id": <id>}` | dans l'ordre : `403 {"error":"origin"}` (Origin absente ou ≠ hôte public, même règle que le WebSocket) · `404 {"error":"not_conception"}` · `400 {"error":"invalid","field":"token"}` (aussi : corps non JSON, `Content-Type` autre que `application/json`, corps > 4 Kio) · `400 … "field":"spec_id"` (entier JSON exigé, `"12"` refusé) · `409 {"error":"already_set"}` · `500 {"error":"failed"}` · `204` |
+
+Sur `204` :
+1. le jeton est écrit dans **`/run/lab-conception/app-builder-token`** (0600) : fichier temporaire
+   `O_EXCL` 0600 dans le même tmpfs, puis **lien dur** vers le nom final — atomique, et un jeton déjà
+   là n'est jamais remplacé (`EEXIST` ⇒ 409, même en cas de course) ;
+2. **`/run/lab-conception/mcp.json`** (0600) : le serveur `app-builder` (`type: http`, l'URL d'App
+   Builder, `Authorization: Bearer <jeton>`) ;
+3. **`/work/conception/.mcp.json`**, **lien symbolique** vers ce fichier : la configuration MCP de
+   projet que Claude Code (extension et terminal) lit dans le dossier de travail. Le jeton n'est
+   donc pas dans `/work` (un `grep -r` ne suit pas le lien).
+
+Un échec à l'étape 2 ou 3 retire tout (500, l'espace reste « pas encore relié »). « Déjà accepté »
+= présence du jeton : tient si le service redémarre seul. Le jeton n'est jamais dans la maison,
+`/work`, un journal (seul « jeton App Builder reçu » est écrit), ni l'environnement d'un processus
+de longue durée. Le serveur MCP n'existe pour Claude Code **qu'en conception et qu'après la
+remise** : `claude mcp list` le montre alors « ⏸ Pending approval » — **c'est l'utilisateur qui
+l'approuve**, au premier lancement ; rien ne le fait à sa place. Claude Code retient cette
+approbation dans `~/.claude.json` (projet `/work/conception`), comme pour tout projet.
+`claude mcp get app-builder`, tapé par l'utilisateur, affiche l'en-tête avec son jeton : c'est son
+terminal et son jeton (1 jour, lié à la spec, révocable dans App Builder).
+
+**Écran de conversation désactivé** : `GET /` rend une page fixe (« En conception, Claude Code se
+lance dans le terminal de VS Code », lien vers l'éditeur), sans script ; aucun WebSocket d'agent
+(`/ws` → 404) ; `/healthz`, `/activity` et la route du jeton restent servis.
+
+**`lab-conception`** (secours, dans le terminal) :
+- hors conception : message fixe, code 1 ;
+- jeton absent : « Pas encore relié : cliquez « Concevoir avec Claude Code » dans App Builder »,
+  code 1 ;
+- sinon : affiche `/mcp__app-builder__concevoir <id>`, pose `APP_BUILDER_MCP_TOKEN` pour **son
+  seul processus**, puis `exec claude` **sans argument** dans `/work/conception` : la configuration
+  de projet s'applique, avec l'approbation de l'utilisateur (pas de `--mcp-config`, qui la
+  contournerait), sans `--dangerously-skip-permissions`, sans rien envoyer à Claude.
+
+Décisions de ce secteur (questions ouvertes du contrat, §8) :
+- **Extension 2.1.296** : la version du CLI déjà vérifié dans l'image, publiée avant le
+  2026-11-20 ; son binaire embarqué annonce la même version.
+- **MCP par configuration de projet** (`.mcp.json` en lien vers le tmpfs), plutôt que
+  `claudeCode.environmentVariables` (le jeton serait dans un fichier de réglages) ou
+  `--mcp-config` (approbation contournée).
+- **L'entrée `lab` de `~/.claude.json` reste** (la maison est commune aux deux modes) : sans
+  `LAB_MCP_TOKEN`, elle n'empêche ni `claude` ni `app-builder` (constaté, section 11).
+- **Pas de tâche VS Code** pour `lab-conception` : secours d'un mot, annoncé par `LISEZMOI.md`.
+
 ## Vérifier
 
 ```bash
 bash workspace/verify.sh                    # ~13 min, navigateur réel compris (293 contrôles)
 bash workspace/verify.sh --sans-navigateur  # sans Chromium : curl et protocole seulement
 bash workspace/verify.sh --conversation     # ~5 min, section 10 seule (service de conversation)
+bash workspace/verify.sh --conception       # section 11 seule (mode conception, I2)
 ```
+
+La section 11 (`tests/conception.sh`) lance l'espace avec l'environnement et les montages exacts
+d'I1, un espace projet à côté, et une **passerelle jetable portant le `Caddyfile` réel**
+(`lab-mcp/gateway/Caddyfile`) devant un faux `forward_auth` ; elle joue chaque ligne du tableau
+ci-dessus dans l'ordre des contrôles, la disposition « conversation » en navigateur réel
+(`tests/conversation_navigateur.js`, 1280 et 390 px, projet et conception, attente puis ouverture
+à la remise du jeton, « Ouvrir VS Code complet », VS Code complet inchangé, réglages de la maison
+inchangés), `lab-conception` avec un faux `claude` dans le `PATH` d'essai, la recherche du jeton
+(maison, `/work`, `/tmp`, journaux, `/proc/*/environ`), une capture de la page `_chat/` en
+conception (`tests/conception_capture.js`), et le vrai `claude` pour `--version` et `mcp list`.
+Le navigateur partage l'espace réseau de la passerelle et l'appelle par `http://localhost` : les
+webviews exigent un contexte sûr.
 
 Conteneurs jetables `ws-test-image-*`, réseaux jetables `ws-test-image-net*` (jamais `dev-net` ni
 `sso-net` ; préfixe réglable par `WS_VERIFY_PREFIX`), options d'enfermement d'I3, jetons factices,
@@ -377,6 +498,9 @@ forme exacte des appels d'outils et des demandes d'autorisation de chaque assist
 la reprise d'une vraie conversation (`session/load`), et l'arrêt d'un vrai tour.
 
 ## Mesures (2026-10-12, hôte 2 vCPU, limites 2 Go / 1 vCPU / 512 pids)
+
+> Depuis le contrat « claude-code-app-builder » v3 (2026-12-04), l'agent ACP de Claude n'est plus
+> dans l'image : les chiffres et pièges qui le citent ci-dessous sont historiques.
 
 | | Mémoire du conteneur | Processus/fils |
 |---|---|---|
