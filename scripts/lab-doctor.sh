@@ -103,6 +103,20 @@ if crontab -l 2>/dev/null | grep -q 'automatisation/bin/auto.sh'; then
     esac
   fi
 fi
+# Depuis quand : le dernier statut seul ne dit pas que les nuits échouent depuis 12 jours
+# (24/11 → 05/12 : jeton Claude révoqué, passages « limite » chaque nuit, personne prévenu).
+if [[ -d "$_auto" ]] && crontab -l 2>/dev/null | grep -q 'automatisation/bin/auto.sh'; then
+  _nko=0; _dst=""
+  while IFS= read -r _d; do
+    [[ "$_d" == *-essai/ ]] && continue
+    _s="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("statut","?"))' "$_d/etat.json" 2>/dev/null)"
+    [[ -z "$_dst" ]] && _dst="$_s"
+    [[ "$_s" == fini ]] && break
+    _nko=$((_nko + 1))
+  done < <(ls -1d "$_auto"/*/ 2>/dev/null | sort -r)
+  (( _nko >= 2 )) && warn "tâches de nuit : $_nko passages de suite sans relecture finie"
+  [[ "$_dst" == auth ]] && warn "tâches de nuit : jeton Claude refusé — « claude setup-token », jeton dans .lab-state/auto/claude-token, puis « auto.sh verifier »"
+fi
 
 # ── 4 ────────────────────────────────────────────────────────────────────────
 section "4. Sauvegarde"

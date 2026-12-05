@@ -19,7 +19,8 @@ Contrat : `chantiers/nuit-auto/CONTRAT.md` (v1). Quel prompt à quel moment :
 2. **Jeton GitHub à portée fine** — github.com → Settings → Developer settings → *Fine-grained
    tokens* : propriétaire `Sacha37420`, accès aux dépôts des apps du superutilisateur et à
    `sso-lab` ; permissions **Contents : Read and write**, **Pull requests : Read and write**,
-   rien d'autre (surtout pas *Administration*). Puis :
+   **Issues : Read and write** (alerte, voir « Alerte hors SMTP »), rien d'autre (surtout pas
+   *Administration*). Puis :
    ```bash
    ( umask 077; printf '%s\n' 'github_pat_…' > .lab-state/auto/github-token )
    ```
@@ -43,12 +44,20 @@ Contrat : `chantiers/nuit-auto/CONTRAT.md` (v1). Quel prompt à quel moment :
 | `auto.sh verifier` | Contrôle tout ce qui pourrait faire attendre l'utilisateur ; code 0 = rien |
 | `auto.sh etat [--json]` | Derniers passages : statut, phase, PR |
 | `auto.sh planifier [--retirer] [--check]` | Crontab |
+| `auto.sh rotation [<tache> <app>]` | Position de chaque rotation et prochaines apps ; `securite craft-lab` place la position sur `craft-lab` (relue en premier la prochaine nuit de la tâche) |
 
 ## Ce que fait un passage
 
 1. Choisit les cibles (`rotation:N` : les N apps suivantes de la rotation propre à la tâche,
    `.lab-state/auto/rotation-<tache>` ; ou la liste fixe). Rotation = apps du superutilisateur
    qui ont leur propre dépôt GitHub (`lab-mcp`, `lab-media`, sans dépôt propre, n'y sont pas).
+   **Une cible qui a déjà une PR de nuit ouverte (branche `auto/…`) est sautée**, en rotation
+   comme en liste fixe : la relire sur un `main` où la PR n'est pas fusionnée ne produit que des
+   doublons. Si toutes le sont : passage `fini`, « rien à relire », sans Claude. Une erreur de
+   l'API GitHub ne fait jamais sauter une cible.
+   **La rotation n'avance qu'une fois les cibles relues** (ou toutes sautées) : la position
+   suivante attend dans `runs/<passage>/rotation-suivante`. Un passage coupé avant la relecture
+   (jeton refusé, limite, délai) reprend les mêmes apps la nuit suivante.
 2. Clone chaque cible deux fois depuis GitHub, au même commit : `work/<cible>` (monté pour
    Claude) et `propre/<cible>` (**jamais monté**).
 3. Lance Claude dans `lab-workspace` (I3) : réseau dédié `lws…` derrière le pare-feu des espaces,
@@ -72,7 +81,22 @@ Contrat : `chantiers/nuit-auto/CONTRAT.md` (v1). Quel prompt à quel moment :
 6. Rouge ⇒ une phase `_correction` (avec `/entree/tests.txt`), puis on reteste ; encore rouge ⇒
    rapport seul. Vert ⇒ commit, branche `auto/<date>-<tache>`, push, PR (brouillon si un constat
    `critique` reste non corrigé).
-7. Email du rapport (SMTP de `sso-lab/.env`, à `LAB_BACKUP_EMAIL` ou `SMTP_FROM`).
+7. Email du rapport (SMTP de `sso-lab/.env`, à `LAB_BACKUP_EMAIL` ou `SMTP_FROM`) : passage
+   fini, ou fin de nuit (rattrapage).
+8. Alerte hors SMTP (ci-dessous) : ouverte ou fermée selon l'issue.
+
+## Alerte hors SMTP
+
+Une issue GitHub unique, **« Relectures de nuit : panne »**, sur le dépôt racine (`sso-lab`) :
+GitHub prévient (email de GitHub, application mobile) sans dépendre du SMTP du lab. Le
+24/11/2026, le jeton Claude et le mot de passe Gmail sont tombés la même nuit : douze nuits sans
+relecture, et aucun email pour le dire.
+- **ouverte** (ou commentée si elle l'est déjà) : jeton Claude refusé, dès 0 h ; passage encore
+  non fini après le rattrapage ; passage fini dont l'email n'est pas parti ;
+- **fermée**, avec un commentaire, au premier passage fini dont le rapport est parti ;
+- jamais bloquante : un refus de GitHub (droit *Issues* absent du jeton) est noté au journal.
+  `verifier` ne peut pas prouver ce droit sans écrire (l'API rend les droits de l'utilisateur,
+  pas ceux du jeton) : la première alerte réelle le prouve.
 
 ## Où lire
 
@@ -83,7 +107,9 @@ Contrat : `chantiers/nuit-auto/CONTRAT.md` (v1). Quel prompt à quel moment :
 
 ## Statuts (`etat.json`)
 
-`en_cours` · `fini` · `limite` (fin d'heure, limite d'usage) · `echec` (le moteur n'a pas pu :
+`en_cours` · `fini` · `limite` (fin d'heure, limite d'usage) · `auth` (jeton Claude refusé :
+révoqué, expiré, invalide — alerte immédiate ; le rattrapage refait un appel minimal et ne relance
+la nuit, du début, que si le jeton a été renouvelé entre-temps) · `echec` (le moteur n'a pas pu :
 clone, docker, verrou de déploiement occupé au-delà de 30 min) · `refuse` (un correctif rejeté :
 le rattrapage reprend la session pour le corriger) · `manque` (pas de passage à 0 h).
 

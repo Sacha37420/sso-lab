@@ -145,7 +145,7 @@ def cmd_tache_cibles(args: list[str]) -> None:
 
 ETAT_CHAMPS = ("tache", "date", "phase", "statut", "session_id", "debut", "fin", "pr", "detail")
 PHASES = {"principale", "suite", "correction", "reprise"}
-STATUTS = {"en_cours", "fini", "limite", "echec", "refuse", "manque"}
+STATUTS = {"en_cours", "fini", "limite", "echec", "refuse", "manque", "auth"}
 
 
 def cmd_etat(args: list[str]) -> None:
@@ -224,11 +224,15 @@ def cmd_etat_liste(args: list[str]) -> None:
 # ─── résultat de Claude (sortie --output-format json) ──────────────────────────
 
 LIMITE_RE = re.compile(r"limit|quota|rate|usage|credit|overloaded|capacit", re.I)
+# Jeton refusé (révoqué, expiré, invalide) : rien ne sert de relancer la session tant que
+# l'utilisateur n'a pas refait `claude setup-token` — statut « auth », jamais « limite ».
+AUTH_RE = re.compile(r"authenticat|oauth token|token (?:has been )?revoked|token expired|invalid api key|"
+                     r"invalid (?:x-api-key|bearer)|log ?in again|run /login|\b401\b|unauthori[sz]ed", re.I)
 
 
 def cmd_claude_resultat(args: list[str]) -> None:
     """claude-resultat <stdout json> <code de sortie> <essai 0|1>
-    → « statut<TAB>session_id<TAB>détail » ; statut ∈ ok|limite|echec."""
+    → « statut<TAB>session_id<TAB>détail » ; statut ∈ ok|limite|auth|echec."""
     path, rc, essai = args[0], int(args[1]), args[2] == "1"
     try:
         texte = lire_sur(path, 32 << 20).decode("utf-8", "replace")
@@ -270,6 +274,8 @@ def cmd_claude_resultat(args: list[str]) -> None:
         print(f"ok\t{sid}\tessai : nombre de tours maximal atteint")
     elif sub == "error_max_turns":
         print(f"limite\t{sid}\tnombre de tours maximal atteint")
+    elif AUTH_RE.search(res) or AUTH_RE.search(sub):
+        print(f"auth\t{sid}\tjeton Claude refusé : {res or sub}")
     else:
         print(f"limite\t{sid}\tsession interrompue : {res or sub or 'is_error'}")
 
@@ -695,6 +701,66 @@ def cmd_gh_verifier(args: list[str]) -> None:
     sys.exit(1 if ko else 0)
 
 
+def cmd_pr_nuit(args: list[str]) -> None:
+    """pr-nuit <api> <propriétaire/dépôt> → URL d'une PR ouverte dont la branche commence par
+    « auto/ » (une PR de nuit pas encore fusionnée) ; code 0 = trouvée, 1 = aucune,
+    2 = réponse illisible ou refus (l'appelant décide alors : on ne saute pas une cible
+    sur la foi d'une erreur)."""
+    api, repo = args
+    try:
+        code, _, b = gh_requete(api, "GET", f"/repos/{repo}/pulls?state=open&per_page=100", timeout=20)
+    except (OSError, RuntimeError) as e:
+        die(f"liste des PR impossible : {type(e).__name__}", 2)
+    if code != 200 or not isinstance(b, list):
+        die(f"liste des PR de {repo} : HTTP {code}", 2)
+    for pr in b:
+        head = (pr or {}).get("head") or {}
+        proche = ((head.get("repo") or {}).get("full_name") or repo).lower() == repo.lower()
+        if str(head.get("ref", "")).startswith("auto/") and proche:
+            print(pr.get("html_url", ""))
+            return
+    sys.exit(1)
+
+
+ALERTE_TITRE = "Relectures de nuit : panne"
+
+
+def cmd_alerte(args: list[str]) -> None:
+    """alerte <api> <propriétaire/dépôt> ouvrir|fermer <fichier corps>
+    Canal d'alerte indépendant du SMTP : une issue GitHub unique, au titre fixe.
+    ouvrir : commentaire sur l'issue ouverte, ou création ; fermer : commentaire puis fermeture
+    si elle est ouverte, rien sinon. → URL de l'issue (vide si rien à fermer) ; code 1 et message
+    sans jeton sinon (droit « Issues » absent du jeton, réseau…)."""
+    api, repo, action, corps_f = args
+    if action not in ("ouvrir", "fermer"):
+        die("action inconnue", 2)
+    corps = lire_sur(corps_f, 1 << 20).decode("utf-8", "replace")[:60000]
+    try:
+        code, _, b = gh_requete(api, "GET", f"/repos/{repo}/issues?state=open&per_page=100", timeout=20)
+        if code != 200 or not isinstance(b, list):
+            die(f"issues de {repo} : HTTP {code}")
+        num = next((i.get("number") for i in b if isinstance(i, dict) and i.get("title") == ALERTE_TITRE
+                    and "pull_request" not in i), None)
+        if num is None and action == "fermer":
+            return
+        if num is None:
+            code, _, b = gh_requete(api, "POST", f"/repos/{repo}/issues", {"title": ALERTE_TITRE, "body": corps})
+            if code != 201 or not isinstance(b, dict):
+                die(f"création de l'issue d'alerte : HTTP {code}")
+            print(b.get("html_url", ""))
+            return
+        code, _, b = gh_requete(api, "POST", f"/repos/{repo}/issues/{num}/comments", {"body": corps})
+        if code != 201:
+            die(f"commentaire sur l'issue d'alerte : HTTP {code}")
+        if action == "fermer":
+            code, _, b2 = gh_requete(api, "PATCH", f"/repos/{repo}/issues/{num}", {"state": "closed"})
+            if code != 200:
+                die(f"fermeture de l'issue d'alerte : HTTP {code}")
+        print(f"https://github.com/{repo}/issues/{num}")
+    except (OSError, RuntimeError) as e:
+        die(f"alerte impossible : {type(e).__name__}")
+
+
 # ─── email ─────────────────────────────────────────────────────────────────────
 
 def cmd_email(args: list[str]) -> None:
@@ -845,7 +911,7 @@ COMMANDES = {
     "claude-resultat": cmd_claude_resultat, "resume": cmd_resume, "resume-brouillon": cmd_resume_brouillon,
     "secrets-collecter": cmd_secrets_collecter, "scrub": cmd_scrub, "contient-secret": cmd_contient_secret,
     "rapport": cmd_rapport, "env-assaini": cmd_env_assaini, "chemins": cmd_chemins, "tests-txt": cmd_tests_txt,
-    "pr": cmd_pr, "gh-verifier": cmd_gh_verifier, "email": cmd_email, "smtp-verifier": cmd_smtp_verifier,
+    "pr": cmd_pr, "pr-nuit": cmd_pr_nuit, "alerte": cmd_alerte, "gh-verifier": cmd_gh_verifier, "email": cmd_email, "smtp-verifier": cmd_smtp_verifier,
     "uuid": cmd_uuid, "lint-timeout": cmd_lint_timeout, "fin": cmd_fin, "json-champ": cmd_json_champ, "lien-github": cmd_lien_github,
 }
 

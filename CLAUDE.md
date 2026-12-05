@@ -760,8 +760,15 @@ fusion et le bouton « Déployer » restent humains. Mode d'emploi : `automatisa
   **du commit de base**, base jetable sur réseau `--internal`, `.env` assaini ; image
   `<app>-backend:auto` reconstruite si `requirements` change (pas pour une app `.heavy-build`).
   Rouge ⇒ une seule phase de correction, puis rapport seul.
+- **Panne silencieuse du 24/11 au 05/12/2026** : jeton Claude révoqué et mot de passe Gmail refusé
+  la même nuit ; douze passages classés `limite`, rotation avancée à chaque fois (10 apps sautées),
+  aucun email. Depuis : statut **`auth`** (jamais relancé tant que le jeton n'est pas renouvelé),
+  **la rotation n'avance qu'après la relecture** (`auto.sh rotation <tache> <app>` pour la placer),
+  **une cible qui a une PR de nuit ouverte est sautée** (plus de PR en double), et une **alerte
+  hors SMTP** : issue GitHub « Relectures de nuit : panne » sur `sso-lab`, ouverte et fermée par
+  le moteur. `lab-doctor.sh` compte les nuits consécutives sans relecture finie.
 - **Gestes humains** : `claude setup-token` → `.lab-state/auto/claude-token` ; jeton GitHub **à
-  portée fine** (contents + pull requests) → `.lab-state/auto/github-token` (le `gh` de l'hôte,
+  portée fine** (contents + pull requests + issues) → `.lab-state/auto/github-token` (le `gh` de l'hôte,
   `delete_repo`, n'est jamais utilisé) ; `auto.sh verifier` doit conclure « Rien ne peut attendre
   l'utilisateur » avant `auto.sh planifier`. Les deux jetons sont dans la sauvegarde nocturne
   (`.lab-state/`).

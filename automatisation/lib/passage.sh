@@ -15,11 +15,11 @@
 #   <AUTO_WORK>/home               maison de Claude (/home/coder) : sessions, donc --resume
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Statut agrégé du passage : le plus grave l'emporte (limite > echec > refuse > fini).
+# Statut agrégé du passage : le plus grave l'emporte (auth > limite > echec > refuse > fini).
 STATUT_FINAL="fini"; DETAIL_FINAL=""
 noter() {  # noter <statut> <détail>
   local s="$1" r; shift
-  declare -A rang=([fini]=0 [refuse]=1 [echec]=2 [limite]=3)
+  declare -A rang=([fini]=0 [refuse]=1 [echec]=2 [limite]=3 [auth]=4)
   r="${rang[$s]:-0}"
   if (( r >= ${rang[$STATUT_FINAL]} )); then STATUT_FINAL="$s"; DETAIL_FINAL="$*"; fi
   log "· $s : $*"
@@ -42,10 +42,33 @@ passage_ouvrir() {  # passage_ouvrir <date> <tache> <essai 0|1>
 }
 
 # ── Cibles du passage ─────────────────────────────────────────────────────────
-# Fichier « cibles » : cible<TAB>dépôt<TAB>commit de base<TAB>branche de base. Calculé une fois
-# (la rotation avance alors), réutilisé tel quel par le rattrapage.
+# Fichier « cibles » : cible<TAB>dépôt<TAB>commit de base<TAB>branche de base. Calculé une fois,
+# réutilisé tel quel par le rattrapage.
+#
+# Une cible qui a déjà une PR de nuit ouverte (branche auto/…) est SAUTÉE : la relire sur un main
+# où la PR n'est pas fusionnée produit des PR en double (nuits « services » du 15 et du 22/11).
+# Une erreur de l'API ne fait jamais sauter une cible (mieux vaut un doublon qu'une app oubliée).
+#
+# Rotation : la position suivante est notée dans <passage>/rotation-suivante et ne devient la
+# position de la tâche (rotation_valider) qu'une fois les cibles réellement relues (témoin
+# claude-fini) — un passage coupé avant la relecture (jeton refusé, limite, délai) ne fait plus
+# sauter d'app (10 apps sautées du 24/11 au 05/12).
+#
+# Code : 0 = au moins une cible ; 1 = rotation vide ; 4 = toutes les cibles ont une PR ouverte.
+pr_nuit_ouverte() {  # pr_nuit_ouverte <cible> → 0 = PR de nuit ouverte (URL sur stdout)
+  local depot url rc
+  [[ -s "$AUTO_TOKEN_GITHUB" ]] || return 1
+  depot="$(cible_depot "$1" 2>/dev/null)" || return 1
+  url="$(AUTO_GH_TOKEN="$(< "$AUTO_TOKEN_GITHUB")" py pr-nuit "$AUTO_GITHUB_API" "$depot" 2> "$AUTO_PRIV/prn.err")"; rc=$?
+  case $rc in
+    0) printf '%s\n' "$url"; return 0 ;;
+    1) return 1 ;;
+    *) log "⚠ cible $1 : PR ouvertes illisibles ($(head -c 120 "$AUTO_PRIV/prn.err")) — cible gardée"; return 1 ;;
+  esac
+}
 cibles_choisir() {  # cibles_choisir <spec> → liste sur stdout
-  local spec="$1" n idx f liste=() i
+  local spec="$1" n idx f liste=() i k c url pris=0 vus=0 sautees=0
+  rm -f "$RUN_DIR/rotation-suivante" "$RUN_DIR/cibles-sautees"
   if [[ "$spec" =~ ^rotation:([0-9]+)$ ]]; then
     n="${BASH_REMATCH[1]}"
     mapfile -t liste < <(rotation_liste)
@@ -53,12 +76,36 @@ cibles_choisir() {  # cibles_choisir <spec> → liste sur stdout
     (( n > ${#liste[@]} )) && n=${#liste[@]}
     f="$AUTO_STATE/rotation-$TACHE"
     idx="$(cat "$f" 2>/dev/null)"; [[ "$idx" =~ ^[0-9]+$ ]] || idx=0
-    for (( i = 0; i < n; i++ )); do echo "${liste[$(( (idx + i) % ${#liste[@]} ))]}"; done
+    for (( k = 0; k < ${#liste[@]} && pris < n; k++ )); do
+      c="${liste[$(( (idx + k) % ${#liste[@]} ))]}"; vus=$((vus + 1))
+      if url="$(pr_nuit_ouverte "$c")"; then
+        printf '%s\t%s\n' "$c" "$url" >> "$RUN_DIR/cibles-sautees"; log "cible $c sautée : PR de nuit ouverte $url"
+        sautees=$((sautees + 1)); continue
+      fi
+      echo "$c"; pris=$((pris + 1))
+    done
     # La rotation n'avance pas pour un essai : il ne doit pas faire sauter une app à la nuit.
-    [[ "$ESSAI" == 1 ]] || printf '%s\n' $(( (idx + n) % ${#liste[@]} )) > "$f"
+    [[ "$ESSAI" == 1 ]] || printf '%s\n' $(( (idx + vus) % ${#liste[@]} )) > "$RUN_DIR/rotation-suivante"
   else
-    tr ',' '\n' <<< "$spec"
+    for c in ${spec//,/ }; do
+      if url="$(pr_nuit_ouverte "$c")"; then
+        printf '%s\t%s\n' "$c" "$url" >> "$RUN_DIR/cibles-sautees"; log "cible $c sautée : PR de nuit ouverte $url"
+        sautees=$((sautees + 1)); continue
+      fi
+      echo "$c"; pris=$((pris + 1))
+    done
   fi
+  (( pris > 0 )) && return 0
+  (( sautees > 0 )) && return 4
+  return 1
+}
+
+# La position notée par cibles_choisir devient celle de la tâche : après une relecture (témoin
+# claude-fini), ou quand toutes les cibles examinées avaient une PR ouverte (rien à relire).
+rotation_valider() {
+  [[ "${ESSAI:-0}" == 1 || ! -f "$RUN_DIR/rotation-suivante" ]] && return 0
+  temoin claude-fini || [[ "${1:-}" == sans-relecture ]] || return 0
+  mv -f "$RUN_DIR/rotation-suivante" "$AUTO_STATE/rotation-$TACHE"
 }
 
 cibles_preparer() {  # clones propre/ et work/ de chaque cible, au même commit
@@ -494,7 +541,7 @@ rapport_seul() {
 
 # ── Email (I4 : le rapport en est le corps) ───────────────────────────────────
 email_envoyer() {
-  [[ "$ESSAI" == 1 ]] && { log "essai : pas d'email"; return 0; }
+  [[ "${ESSAI:-0}" == 1 ]] && { log "essai : pas d'email"; return 0; }
   temoin email-envoye && return 0
   local statut corps="$AUTO_PRIV/email.txt" k
   statut="$(etat_get statut)"
@@ -518,8 +565,70 @@ email_envoyer() {
        export ALERT_TO="$to" AUTO_EMAIL_DIR="${AUTO_EMAIL_DIR:-}"
        py email "[lab] Nuit du $DATE — $TACHE : $statut" "$corps"
      ) 2> "$AUTO_PRIV/email.err"; then
-    touch "$RUN_DIR/email-envoye"; log "email envoyé"
+    # Témoin posé pour un passage fini seulement : l'email d'un échec ne doit pas empêcher
+    # celui du rapport, si un rattrapage ultérieur finit le passage.
+    [[ "$statut" == fini ]] && touch "$RUN_DIR/email-envoye"
+    log "email envoyé"
   else
-    journal_fichier "$AUTO_PRIV/email.err"; log "⚠ email non envoyé"
+    journal_fichier "$AUTO_PRIV/email.err"; log "⚠ email non envoyé"; return 1
   fi
+}
+
+# ── Alerte hors SMTP ──────────────────────────────────────────────────────────
+# Une issue GitHub unique (« Relectures de nuit : panne ») sur le dépôt racine du lab : GitHub
+# prévient l'utilisateur sans dépendre du SMTP du lab, qui peut tomber en même temps que le
+# reste (24/11 : jeton Claude ET mot de passe Gmail refusés la même nuit, aucun email).
+# alerte ouvrir <motif> : commentaire (ou création) ; alerte fermer : seulement si elle est ouverte.
+# Jamais bloquant : un échec est noté au journal. Pas d'alerte pour un essai.
+alerte() {  # alerte ouvrir|fermer [motif]
+  local action="$1" motif="${2:-}" depot corps="$AUTO_PRIV/alerte.txt" url
+  [[ "${ESSAI:-0}" == 1 ]] && return 0
+  [[ -s "$AUTO_TOKEN_GITHUB" ]] || { log "⚠ alerte non publiée : pas de jeton GitHub"; return 1; }
+  depot="${AUTO_ALERTE_DEPOT:-$(cible_depot _racine 2>/dev/null)}"
+  [[ "$depot" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { log "⚠ alerte non publiée : dépôt racine inconnu"; return 1; }
+  {
+    if [[ "$action" == fermer ]]; then
+      echo "Rétabli : le passage **$RUN_ID** est fini ($(etat_get detail))."
+    else
+      echo "**$motif**"
+      echo
+      echo "- passage : \`$RUN_ID\` — statut \`$(etat_get statut)\`"
+      echo "- détail : $(etat_get detail)"
+      echo "- journal sur le serveur : \`$JOURNAL\`"
+      if [[ "$(etat_get statut)" == auth ]]; then
+        echo
+        echo "Le jeton Claude est refusé : rien ne repartira seul. Sur le serveur :"
+        echo '« claude setup-token », jeton dans .lab-state/auto/claude-token (600), puis'
+        echo '« auto.sh verifier ». Le rattrapage de 5 h 10 reprend alors la nuit.' 
+      fi
+    fi
+  } > "$corps"
+  filtrer_fichier "$corps"
+  if url="$(AUTO_GH_TOKEN="$(< "$AUTO_TOKEN_GITHUB")" py alerte "$AUTO_GITHUB_API" "$depot" "$action" "$corps" 2> "$AUTO_PRIV/alerte.err")"; then
+    [[ -n "$url" ]] && log "alerte ($action) : $url"
+    return 0
+  fi
+  journal_fichier "$AUTO_PRIV/alerte.err"; log "⚠ alerte ($action) non publiée"
+  return 1
+}
+
+# Fin d'un passage, après finir : email (si dû), puis alerte selon l'issue.
+#   publier_fin <email dû 0|1> <fin de nuit 0|1>
+# - passage fini et rapport parti (ou pas d'email dû) : l'issue d'alerte est fermée si ouverte ;
+# - passage fini mais email en échec : alerte (le rapport n'est arrivé nulle part) ;
+# - jeton refusé : alerte tout de suite, à 0 h comme à 5 h 10 ;
+# - autre statut : alerte seulement en fin de nuit (le rattrapage de 5 h 10 peut encore réussir).
+publier_fin() {
+  local du="$1" fin_nuit="$2" mail=0
+  [[ "$ESSAI" == 1 ]] && { [[ "$du" == 1 ]] && email_envoyer; return 0; }
+  if [[ "$du" == 1 ]]; then email_envoyer || mail=1; fi
+  if [[ "$STATUT_FINAL" == fini ]]; then
+    if (( mail )); then alerte ouvrir "Passage fini, mais le rapport n'a pas pu partir par email (SMTP)."
+    else alerte fermer; fi
+  elif [[ "$STATUT_FINAL" == auth ]]; then
+    alerte ouvrir "Jeton Claude refusé : la relecture de nuit n'a pas pu commencer."
+  elif [[ "$fin_nuit" == 1 ]]; then
+    alerte ouvrir "Relecture de nuit non finie après le rattrapage ($STATUT_FINAL)."
+  fi
+  return 0
 }

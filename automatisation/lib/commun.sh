@@ -169,6 +169,22 @@ rotation_liste() {
 # Nom du dossier de montage d'une cible : /work/<nom> (_racine ⇒ dev).
 cible_montage() { [[ "$1" == "_racine" ]] && echo dev || echo "$1"; }
 
+# ── Appel minimal à Claude (verifier, rattrapage d'un jeton refusé) ───────────
+# claude_minimal <dossier privé> → « statut<TAB>session<TAB>détail » (claude-resultat) sur stdout.
+claude_minimal() {
+  local d="$1" net="auto-net-verifier-$$" rc
+  [[ -s "$AUTO_TOKEN_CLAUDE" ]] || { printf 'echec\t\tpas de jeton Claude\n'; return 0; }
+  reseau_creer "$net" || { printf 'echec\t\tréseau de vérification non créé\n'; return 0; }
+  CLAUDE_CODE_OAUTH_TOKEN="$(< "$AUTO_TOKEN_CLAUDE")" \
+  x 180 docker run --rm --init --name "auto-verifier-$$" --network "$net" --cap-drop ALL --security-opt no-new-privileges \
+    --memory 1g --pids-limit 256 --user 1000:1000 -w /tmp -e CLAUDE_CODE_OAUTH_TOKEN -e HOME=/tmp \
+    --entrypoint claude "$AUTO_IMAGE" -p --output-format json --max-turns 1 --model "$AUTO_MODEL" \
+    "Réponds uniquement par le mot OK." > "$d/claude-min.json" 2> "$d/claude-min.err"
+  rc=$?
+  x 30 docker rm -f "auto-verifier-$$" > /dev/null 2>&1; reseau_retirer "$net"
+  py claude-resultat "$d/claude-min.json" "$rc" 0
+}
+
 # ── Pare-feu des ponts (I3) ───────────────────────────────────────────────────
 # Même conteneur jetable que le moteur lab-mcp (lab-mcp/labmcp/firewall.py) : son image, réseau
 # hôte, NET_ADMIN seul ; `lab-ws-firewall apply` est idempotent. Nom distinct de celui du

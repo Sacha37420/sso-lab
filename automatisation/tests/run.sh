@@ -206,6 +206,8 @@ check "resume.json : non conforme détecté" bash -c "! python3 -I '$AUTO/lib/ou
 ln -s "$L/.env" "$T/lien.md"
 check "rapport : lien symbolique jamais suivi" bash -c "! python3 -I '$AUTO/lib/outils.py' rapport '$T/lien.md' '$T/l.out' '$T/sec'"
 check "claude-resultat : is_error → limite" bash -c "echo '{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"result\":\"usage limit\",\"session_id\":\"s\"}' > '$T/c.json'; python3 -I '$AUTO/lib/outils.py' claude-resultat '$T/c.json' 1 0 | grep -q ^limite"
+check "claude-resultat : jeton révoqué → auth" bash -c "echo '{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"result\":\"Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.\",\"session_id\":\"s\"}' > '$T/c.json'; python3 -I '$AUTO/lib/outils.py' claude-resultat '$T/c.json' 1 0 | grep -q ^auth"
+check "claude-resultat : clé invalide → auth" bash -c "echo '{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"result\":\"Invalid API key · Please run /login\",\"session_id\":\"s\"}' > '$T/c.json'; python3 -I '$AUTO/lib/outils.py' claude-resultat '$T/c.json' 1 0 | grep -q ^auth"
 check "claude-resultat : délai (124) → limite" bash -c "python3 -I '$AUTO/lib/outils.py' claude-resultat /dev/null 124 0 | grep -q ^limite"
 
 section "contrôle des timeouts (lint)"
@@ -226,6 +228,14 @@ check "planifier rejoué : rien ne change" cmp -s "$T/crontab" "$T/crontab.1"
 run planifier --check; check "--check une fois planifié → code 0" test $? = 0
 run planifier --retirer
 check "--retirer : nos lignes parties, les autres restées" bash -c "! grep -q 'auto.sh\|lab-auto' '$T/crontab' && grep -q backup.sh '$T/crontab' && grep -qx 'MAILTO=\"\"' '$T/crontab'"
+
+section "rotation (position par app)"
+rm -f "$ST/rotation-securite"
+run rotation; check "rotation : position et prochaines apps affichées" grep -qE "^securite +position +0/2 — prochaines : zzautoa zzautob" "$OUT"
+run rotation securite zzautob; rc=$?; check "rotation securite zzautob → position 1" bash -c "test $rc = 0 && test \"\$(cat '$ST/rotation-securite')\" = 1"
+run rotation securite inconnue; check "app hors rotation refusée (code 2)" test $? = 2
+run rotation interface zzautoa; check "tâche à cibles fixes refusée (code 2)" test $? = 2
+rm -f "$ST/rotation-securite"
 
 [[ "$MODE" == unitaires ]] && { echo; echo "Résultat : $PASS ✔, $FAIL ✘"; (( FAIL == 0 )); exit $?; }
 
@@ -326,15 +336,17 @@ check "PR de la cible corrigée" test "$(npulls)" = $((P0 + 2))
 check "rien ne reste" reste_rien
 
 section "lancer — limite d'usage, puis rattrapage"
-jeton limite; P0="$(npulls)"
+jeton limite; P0="$(npulls)"; echo 3 > "$ST/rotation-securite"
 run lancer --date 2031-01-09 --tache securite; rc=$?
 check "code 1, statut limite" bash -c "test $rc = 1 && test '$(etatv 2031-01-09-securite statut)' = limite"
+check "rotation inchangée tant que les cibles ne sont pas relues" test "$(cat "$ST/rotation-securite")" = 3
 check "aucune PR pendant la limite" test "$(npulls)" = "$P0"
 check "pas d'email avant le rattrapage" bash -c "! grep -q 'Nuit du 2031-01-09' '$(emails)'"
 SID="$(etatv 2031-01-09-securite session_id)"
 AUTO_DATE=2031-01-09 run rattraper; rc=$?
 check "rattraper → fini, 2 PR" bash -c "test $rc = 0 && test '$(etatv 2031-01-09-securite statut)' = fini && test $(npulls) = $((P0 + 2))"
 check "reprise avec la même session" grep -q "phase=reprise sid=$SID resume=$SID" "$T/work/home/.faux-appels"
+check "rotation avancée après la relecture (3 → 1)" test "$(cat "$ST/rotation-securite")" = 1
 check "email envoyé après le rattrapage" grep -q 'Nuit du 2031-01-09' "$(emails)"
 AUTO_DATE=2031-01-09 run rattraper; rc=$?
 check "rattraper un passage fini : rien à faire (code 0)" bash -c "test $rc = 0 && grep -q 'déjà fini' '$OUT'"
@@ -405,6 +417,82 @@ section "rattraper — passage manquant"
 jeton ok; P0="$(npulls)"
 AUTO_DATE=2031-01-22 run rattraper; rc=$?
 check "aucun passage à 0 h : la tâche de la nuit est lancée" bash -c "test $rc = 0 && test '$(etatv 2031-01-22-securite statut)' = fini && test $(npulls) = $((P0 + 2))"
+check "rien ne reste" reste_rien
+
+section "lancer — jeton révoqué : statut auth, alerte, rattrapage"
+jeton revoque; P0="$(npulls)"; echo 3 > "$ST/rotation-securite"; rm -f "$T/github/issues.json" "$T/github/issues.jsonl"
+NE="$(ls "$T/emails" | wc -l)"
+run lancer --date 2031-01-23 --tache securite; rc=$?
+R="$RUNS/2031-01-23-securite"
+check "code 1, statut auth (pas « limite »)" bash -c "test $rc = 1 && test '$(etatv 2031-01-23-securite statut)' = auth"
+check "détail : jeton refusé" bash -c "grep -q 'jeton Claude refusé' '$R/etat.json'"
+check "rotation inchangée" test "$(cat "$ST/rotation-securite")" = 3
+check "aucune PR" test "$(npulls)" = "$P0"
+check "alerte tout de suite : issue créée sur le dépôt racine" python3 -c "
+import json;l=[json.loads(x) for x in open('$T/github/issues.jsonl')]
+assert l[-1]['action']=='creer' and l[-1]['repo']=='essai/racine' and l[-1]['title']=='Relectures de nuit : panne'
+assert 'claude setup-token' in l[-1]['body'] and '2031-01-23-securite' in l[-1]['body']"
+check "pas d'email à 0 h (le rattrapage s'en charge)" test "$(ls "$T/emails" | wc -l)" = "$NE"
+NM="$(grep -c 'scen=revoque' "$T/work/home/.faux-appels")"
+AUTO_DATE=2031-01-23 run rattraper; rc=$?
+check "rattrapage, jeton toujours refusé : code 1, statut auth" bash -c "test $rc = 1 && test '$(etatv 2031-01-23-securite statut)' = auth"
+check "aucune session de mission relancée avec un jeton refusé" test "$(grep -c 'scen=revoque' "$T/work/home/.faux-appels")" = "$NM"
+check "alerte : commentaire sur la même issue" python3 -c "
+import json;l=[json.loads(x) for x in open('$T/github/issues.jsonl')]
+assert l[-1]['action']=='commenter' and l[-1]['number']==1 and sum(1 for x in l if x['action']=='creer')==1"
+check "email de fin de nuit tenté (statut auth)" grep -q 'Nuit du 2031-01-23 — securite : auth' "$(emails)"
+check "ni rapport ni témoin d'email pour un échec" test ! -e "$R/email-envoye"
+jeton ok
+AUTO_DATE=2031-01-23 run rattraper; rc=$?
+check "jeton renouvelé : rattrapage fini, 2 PR" bash -c "test $rc = 0 && test '$(etatv 2031-01-23-securite statut)' = fini && test $(npulls) = $((P0 + 2))"
+check "relecture repartie du début (session neuve, sans --resume)" bash -c "grep 'scen=ok' '$T/work/home/.faux-appels' | tail -1 | grep -qE 'phase=principale sid=[0-9a-f-]{36} resume= '"
+check "rotation avancée après la relecture (3 → 1)" test "$(cat "$ST/rotation-securite")" = 1
+check "issue d'alerte fermée avec un commentaire" python3 -c "
+import json;l=[json.loads(x) for x in open('$T/github/issues.jsonl')]
+assert [x['action'] for x in l[-2:]]==['commenter','modifier'] and l[-1]['state']=='closed'"
+check "rapport envoyé par email après le rattrapage réussi" grep -q 'Nuit du 2031-01-23 — securite : fini' "$(emails)"
+check "alerte et journal sans secret" aucun_secret "$T/github/issues.jsonl" "$R/journal.txt"
+check "rien ne reste" reste_rien
+
+section "lancer — cibles qui ont déjà une PR de nuit ouverte"
+jeton ok; P0="$(npulls)"; echo 4 > "$ST/rotation-securite"
+echo '{"essai/zzautoa": ["auto/2031-01-06-securite"]}' > "$T/github/ouvertes.json"
+run lancer --date 2031-01-24 --tache securite; rc=$?
+R="$RUNS/2031-01-24-securite"
+check "code 0, statut fini" bash -c "test $rc = 0 && test '$(etatv 2031-01-24-securite statut)' = fini"
+check "zzautoa sautée (PR ouverte), zzautob relue" bash -c "test \"\$(cut -f1 '$R/cibles')\" = zzautob && grep -q '^zzautoa' '$R/cibles-sautees'"
+check "une seule PR" test "$(npulls)" = $((P0 + 1))
+check "rotation passée au-delà des deux apps examinées (4 → 0)" test "$(cat "$ST/rotation-securite")" = 0
+echo '{"essai/zzautoa": ["auto/x"], "essai/zzautob": ["auto/y", "fix/autre"]}' > "$T/github/ouvertes.json"
+NM="$(wc -l < "$T/work/home/.faux-appels")"; P0="$(npulls)"; echo 5 > "$ST/rotation-securite"
+run lancer --date 2031-01-27 --tache securite; rc=$?
+check "toutes sautées : code 0, fini, « rien à relire »" bash -c "test $rc = 0 && test '$(etatv 2031-01-27-securite statut)' = fini && grep -q 'rien à relire' '$RUNS/2031-01-27-securite/etat.json'"
+check "ni Claude ni PR" bash -c "test \$(wc -l < '$T/work/home/.faux-appels') = $NM && test $(npulls) = $P0"
+check "rotation avancée quand même (5 → 1)" test "$(cat "$ST/rotation-securite")" = 1
+echo '{"essai/zzautob": ["auto/z"]}' > "$T/github/ouvertes.json"; P0="$(npulls)"
+run lancer --date 2031-01-25 --tache interface; rc=$?
+check "cibles fixes : zzautob sautée, _racine relue" bash -c "test $rc = 0 && test \"\$(cut -f1 '$RUNS/2031-01-25-interface/cibles')\" = _racine && test $(npulls) = $((P0 + 1))"
+echo '{' > "$T/github/ouvertes.json"; P0="$(npulls)"
+run lancer --date 2031-01-28 --tache securite; rc=$?
+check "liste des PR illisible : aucune cible sautée (2 PR)" bash -c "test $rc = 0 && test $(npulls) = $((P0 + 2)) && grep -q 'PR ouvertes illisibles' '$RUNS/2031-01-28-securite/journal.txt'"
+rm -f "$T/github/ouvertes.json"
+check "rien ne reste" reste_rien
+
+section "alerte — email en échec, puis rétabli ; droit « Issues » absent"
+jeton ok; rm -f "$T/github/issues.json" "$T/github/issues.jsonl"
+AUTO_EMAIL_DIR= run lancer --date 2031-01-29 --tache securite; rc=$?
+check "passage fini malgré le SMTP en panne" bash -c "test $rc = 0 && test '$(etatv 2031-01-29-securite statut)' = fini && grep -q 'email non envoyé' '$RUNS/2031-01-29-securite/journal.txt'"
+check "alerte : issue ouverte (rapport non parti)" python3 -c "
+import json;l=[json.loads(x) for x in open('$T/github/issues.jsonl')]
+assert l[-1]['action']=='creer' and 'email' in l[-1]['body']"
+run lancer --date 2031-01-30 --tache securite; rc=$?
+check "passage suivant fini, email parti : issue fermée" python3 -c "
+import json;l=[json.loads(x) for x in open('$T/github/issues.jsonl')]
+assert l[-1]['action']=='modifier' and l[-1]['state']=='closed'"
+touch "$T/github/issues-refus"; jeton revoque
+run lancer --date 2031-02-03 --tache securite; rc=$?
+check "alerte refusée par GitHub : noté au journal, statut auth gardé" bash -c "test $rc = 1 && test '$(etatv 2031-02-03-securite statut)' = auth && grep -q 'alerte (ouvrir) non publiée' '$RUNS/2031-02-03-securite/journal.txt'"
+rm -f "$T/github/issues-refus"; jeton ok
 check "rien ne reste" reste_rien
 
 echo

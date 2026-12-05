@@ -44,18 +44,13 @@ v_pare_feu() {
 
 v_claude() {
   [[ -s "$AUTO_TOKEN_CLAUDE" ]] || { v_ko claude "pas de jeton : appel impossible"; return; }
-  local net="auto-net-verifier-$$" rc res
-  reseau_creer "$net" || { v_ko claude "réseau de vérification non créé"; return; }
-  CLAUDE_CODE_OAUTH_TOKEN="$(< "$AUTO_TOKEN_CLAUDE")" \
-  x 180 docker run --rm --init --name "auto-verifier-$$" --network "$net" --cap-drop ALL --security-opt no-new-privileges \
-    --memory 1g --pids-limit 256 --user 1000:1000 -w /tmp -e CLAUDE_CODE_OAUTH_TOKEN -e HOME=/tmp \
-    --entrypoint claude "$AUTO_IMAGE" -p --output-format json --max-turns 1 --model "$AUTO_MODEL" \
-    "Réponds uniquement par le mot OK." > "$V_PRIV/claude.json" 2> "$V_PRIV/claude.err"
-  rc=$?
-  x 30 docker rm -f "auto-verifier-$$" > /dev/null 2>&1; reseau_retirer "$net"
-  res="$(py claude-resultat "$V_PRIV/claude.json" "$rc" 0)"
-  if [[ "${res%%$'\t'*}" == ok ]]; then v_ok claude "claude du conteneur authentifié (modèle $AUTO_MODEL)"
-  else v_ko claude "appel minimal en échec : $(cut -f3 <<< "$res" | head -c 160)"; fi
+  local res
+  res="$(claude_minimal "$V_PRIV")"
+  case "${res%%$'\t'*}" in
+    ok)   v_ok claude "claude du conteneur authentifié (modèle $AUTO_MODEL)" ;;
+    auth) v_ko claude "jeton refusé : $(cut -f3 <<< "$res" | head -c 160) — refaire « claude setup-token » et l'écrire dans $AUTO_TOKEN_CLAUDE" ;;
+    *)    v_ko claude "appel minimal en échec : $(cut -f3 <<< "$res" | head -c 160)" ;;
+  esac
 }
 
 v_github() {
