@@ -68,6 +68,13 @@ $YES || die "suppression irréversible de '$APP' (conteneurs, client Keycloak, s
 if ! registry_has_owner_line "$APP" && ! $ALLOW_SU; then
   die "'$APP' n'a pas de ligne dans .owners (app du superutilisateur) — refus sans --superuser-app"
 fi
+# Un dossier à la racine est un service du cadriciel (storage, lab-admin…) : il
+# peut porter une ligne .owners pour passer par le chemin à portes, et cette
+# ligne ne doit pas suffire à le rendre supprimable. Toute app vit dans
+# deploiement/ ; un dossier absent reste permis (reprise après échec).
+if [[ "$APP_DIR" != "$ROOT/deploiement/"* && -d "$APP_DIR" ]] && ! $ALLOW_SU; then
+  die "'$APP' est un service du cadriciel (dossier à la racine) — refus sans --superuser-app"
+fi
 OWNER="$(registry_app_owner "$APP")"
 REL="$(registry_app_relpath "$APP")"
 
