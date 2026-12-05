@@ -8,6 +8,7 @@ tous deux gardés en mémoire le temps de l'opération.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 
 
@@ -56,6 +57,8 @@ class Config:
     ws_public_via_host: bool # DOMAIN résolu vers l'hôte dans l'espace (indépendant du NAT en épingle)
     # ── adresse d'essai (chantier essai-dev, I2) ──
     preview_ttl_h: float     # LAB_PREVIEW_TTL_H : durée de vie d'un essai après sa construction
+    # ── relais (chantier « relais », I1) ──
+    relais_uids: tuple       # LAB_RELAIS_UIDS : seuls comptes admis par le client « lab-relais » (ordre gardé)
     # ── console SQL ──
     sql_timeout_s: int
     sql_max_rows: int
@@ -75,6 +78,18 @@ def _ttl_hours(raw: str) -> float:
     if not 0 < value <= 24 * 365:
         raise SystemExit("LAB_PREVIEW_TTL_H doit être un nombre d'heures strictement positif (défaut : 12).")
     return value
+
+
+def _relais_uids(raw: str) -> tuple:
+    """LAB_RELAIS_UIDS (CSV, défaut « relais ») : les uid de forme valide, sans doublon, dans
+    l'ordre écrit — le premier est « le » relais de `GET /mcp/api/relais`. « essai » n'en est jamais
+    un (réservé : schéma `<slug>__essai` du propriétaire)."""
+    out: list[str] = []
+    for item in raw.split(","):
+        uid = item.strip()
+        if re.fullmatch(r"[a-z][a-z0-9]{1,30}", uid) and uid != "essai" and uid not in out:
+            out.append(uid)
+    return tuple(out)
 
 
 def load() -> Config:
@@ -128,6 +143,7 @@ def load() -> Config:
         ws_pids=int(_env("LAB_WS_PIDS", "512")),
         ws_public_via_host=_env("LAB_WS_PUBLIC_VIA_HOST", "1") == "1",
         preview_ttl_h=_ttl_hours(_env("LAB_PREVIEW_TTL_H", "12")),
+        relais_uids=_relais_uids(os.environ.get("LAB_RELAIS_UIDS", "relais")),
         sql_timeout_s=int(_env("LAB_SQL_TIMEOUT_S", "10")),
         sql_max_rows=int(_env("LAB_SQL_MAX_ROWS", "500")),
         host=_env("LAB_MCP_HOST", "0.0.0.0"),

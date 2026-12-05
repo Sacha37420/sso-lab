@@ -30,6 +30,12 @@
 #   registry_is_dev <uid>         → code 0/1
 #   registry_is_superuser <uid>   → code 0/1
 #
+# Délégations (chantier « relais », I2) — `.delegations`, lignes <app>:<uid>,
+# écrit par le moteur seul ; suspension : <LAB_STATE_DIR>/relais/suspendu :
+#   registry_relais_suspended          → code 0 si la suspension est posée
+#   registry_app_delegates <app>       → délégués EFFECTIFS, un par ligne
+#   registry_is_delegate <app> <uid>   → code 0/1
+#
 # Fonctions annexes (même fichier pour qu'il n'y ait qu'un seul endroit qui
 # sache lire ces formats) :
 #   registry_root · registry_superuser · registry_state_dir ·
@@ -253,4 +259,39 @@ registry_forget_deployed() {
   # ancien format (v4) : un fichier sans extension
   if [[ -f "${file%.json}" ]]; then unlink "${file%.json}" 2>/dev/null || true; fi
   return 0
+}
+
+# ── Délégations (chantier « relais », I2) ─────────────────────────────────────
+# Miroir de registry.py (delegates/is_delegate) : mêmes règles, relues à chaque
+# appel. Un DÉLÉGUÉ est un uid présent pour l'app dans .delegations, inscrit
+# (.devs), différent du propriétaire, non superutilisateur, ≠ « essai » ; seules
+# les apps de deploiement/ se délèguent. Tant que le fichier de suspension
+# EXISTE (lisible ou non), aucune délégation n'a d'effet.
+registry_relais_suspended() {
+  [[ -e "$(registry_state_dir)/relais/suspendu" || -L "$(registry_state_dir)/relais/suspendu" ]]
+}
+
+registry_app_delegates() {
+  local app="${1:-}" uid owner
+  registry_valid_app "$app" || return 1
+  [[ -d "$_REGISTRY_ROOT/deploiement/$app" ]] || return 0
+  [[ -f "$_REGISTRY_ROOT/.delegations" ]] || return 0
+  registry_relais_suspended && return 0
+  owner="$(registry_app_owner "$app")"
+  while IFS= read -r uid; do
+    registry_valid_uid "$uid" || continue
+    [[ "$uid" != "essai" && "$uid" != "$owner" ]] || continue
+    registry_is_superuser "$uid" && continue
+    registry_is_dev "$uid" || continue
+    printf '%s\n' "$uid"
+  done < <(awk -v a="$app" '$0 !~ /^[[:space:]]*(#|$)/ { l = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", l)
+               if (split(l, f, ":") == 2 && f[1] == a) print f[2] }' \
+             "$_REGISTRY_ROOT/.delegations" 2>/dev/null | sort -u)
+  return 0
+}
+
+registry_is_delegate() {
+  local app="${1:-}" uid="${2:-}"
+  registry_valid_uid "$uid" || return 1
+  registry_app_delegates "$app" 2>/dev/null | grep -qxF -- "$uid"
 }

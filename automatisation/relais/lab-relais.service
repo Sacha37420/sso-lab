@@ -1,0 +1,25 @@
+# Unité systemd UTILISATEUR du chef d'orchestre du relais (contrat chantiers/relais v1).
+# Fournie, PAS installée. Installation (geste humain, voir automatisation/README.md, section « Relais ») :
+#   sudo loginctl enable-linger sacha        # sans quoi le service s'arrête à la déconnexion
+#   install -D -m 644 automatisation/relais/lab-relais.service ~/.config/systemd/user/lab-relais.service
+#   systemctl --user daemon-reload && systemctl --user enable --now lab-relais.service
+# Chemin du dépôt : %h/dev (à adapter si le lab est ailleurs).
+[Unit]
+Description=Chef d'orchestre du relais (lab)
+After=network-online.target docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dev
+ExecStart=/usr/bin/bash %h/dev/automatisation/relais/relais.sh tourner
+# SIGTERM : la session en cours est tuée, rien n'est poussé, etat.json passe à « arrete ».
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=60
+Nice=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

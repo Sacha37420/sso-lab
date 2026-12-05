@@ -34,6 +34,7 @@ atelier-3d-spike/
 # Registre multi-dev — associe des personnes à leurs projets (dépôt public)
 .devs
 .owners
+.delegations
 # État local : verrou de déploiement, clés de déploiement, enregistrements de déploiement
 .lab-state/
 

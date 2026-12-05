@@ -299,6 +299,7 @@ Préalables : l'image `lab-workspace:latest` construite (`workspace/`), et `lab-
 | `LAB_SQL_TIMEOUT_S` / `LAB_SQL_MAX_ROWS` | 10 / 500 |
 | `LAB_MCP_QUICK_LOCK_TIMEOUT` / `LAB_MCP_JOB_LOCK_TIMEOUT` | 20 s / 900 s |
 | `LAB_TICKET_REPO` | `Sacha37420/sso-lab` |
+| `LAB_RELAIS_UIDS` | `relais` — comptes admis par le client Keycloak `lab-relais` (CSV ; chacun doit être inscrit dans `.devs`) ; passée par le compose |
 | `LAB_GIT_ALLOW_FILE=1` | origines git en `file://` — **tests uniquement**, absent du compose, signalé au démarrage |
 
 Seules `LAB_WS_IMAGE`, `LAB_WS_MAX`, `LAB_WS_IDLE_MIN`, `LAB_PREVIEW_TTL_H` et `LAB_PG_MAX` passent
@@ -328,6 +329,8 @@ que le compose ne les transmet pas (relu le 2026-11-08).
   moteur ni à la passerelle en service (conteneurs `zz-chat-mcp-*`, réseau sans sortie) ;
 - `tests/test_design.py` et `tests/design/` — espace en conception (claude-code-app-builder) : `bash lab-mcp/tests/design/run.sh`
   joue les tests du moteur seul, puis un essai Docker réel (conteneurs `zz-conc-mcp*`, `docker inspect`) ;
+- `tests/test_relais.py` et `tests/relais/` — délégations et relais (`API.md` §3.11) : `bash lab-mcp/tests/relais/run.sh`
+  joue chaque refus sur un écart provoqué et le chemin nominal, moteur seul, doubles, réseau fermé ;
 - `tests/pgadmin_check.py` — ce qu'un pgAdmin par dev contient et accepte, par son API ;
 - `tests/test_seed.py` et `tests/seed/` — graine de création (`seed` de `POST /projects` et de
   `create_app`, `labmcp/seed.py`) : `bash lab-mcp/tests/seed/run.sh` joue chaque refus de validation

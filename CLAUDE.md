@@ -783,6 +783,46 @@ fusion et le bouton « Déployer » restent humains. Mode d'emploi : `automatisa
   d'écriture du jeton à portée fine ne se prouve que par une vraie PR (l'API rend les droits de
   l'utilisateur, pas ceux du jeton).
 
+## Agent « relais » — délégation (chantier `chantiers/relais/`, 2026-12-06)
+
+Voie B : un agent Claude Code devient un **développeur du lab**, compte LDAP `relais`
+(`developers` seul), et reprend de jour ce que laissent les nuits sur les apps que le
+superutilisateur lui **délègue**. Contrat (I1–I10) : `chantiers/relais/CONTRAT.md` ; mode
+d'emploi : `automatisation/README.md` § Relais ; routes : `lab-mcp/API.md` §3.11.
+
+- **Délégation** : `.delegations` (`<app>:<uid>`, gitignoré), écrit **par le moteur seul**
+  (routes superutilisateur `/mcp/api/delegations`, page lab-admin `/relais`). Apps de
+  `deploiement/` seulement, jamais le cadriciel. Un délégué n'a que `project, logs, env_list,
+  run_tests, job, commits, preview_*, workspace_*, open_ticket` — ni `deploy`, ni variables, ni
+  SQL ; toute autre op répond `not_found`. La délégation est **revérifiée à chaque appel** (jeton
+  d'espace compris) : retirée ⇒ accès coupé, espace fermé.
+- **Arrêt immédiat** : `<LAB_STATE_DIR>/relais/suspendu` (bouton de lab-admin) annule toute
+  délégation (moteur, `work-clone.sh`, `app-preview.sh`) et l'orchestrateur tue la session en
+  < 10 s. `registry_app_delegates` rend une liste **vide** pendant une suspension, à dessein : un
+  nettoyage (`app-remove.sh`) lit `.delegations` **brut**.
+- **Identité** : client Keycloak `lab-relais` (flux « device », jeton `offline_access` en 0600
+  dans `.lab-state/relais/`), accepté par le moteur **pour les seuls uid de `LAB_RELAIS_UIDS`**,
+  jamais superutilisateur ; barrière = rôle `lab-relais-access` donné à l'utilisateur, **aucun
+  groupe LDAP**. GitHub : compte machine relié dans oauth-hub, collaborateur Write des dépôts
+  délégués. Jeton Claude : `.lab-state/relais/claude-token` (`setup-token`, jamais l'Agent SDK).
+- **Espace** : indexé par celui qui travaille — `ws-relais`, clone `~/lab-work/relais/<app>` ;
+  l'espace du propriétaire n'est jamais touché. Essai `/dev-relais`, schéma `<slug>__relais`
+  (celui du propriétaire reste `__essai`). 4ᵉ signe d'activité : mtime de
+  `~/.lab/agent-activity` dans la maison de l'espace.
+- **L'agent ne pousse pas et ne déploie pas** : liste d'outils fixe (I9, élargir = amendement),
+  jamais `--dangerously-skip-permissions`. L'orchestrateur (`automatisation/relais/relais.py`,
+  service systemd utilisateur) teste comme les nuits, pousse **dans le conteneur** le commit testé
+  (force sur `relais/<id>` seulement), ouvre la PR ; **la fusion humaine reste la porte**, puis
+  l'auto-deploy du moteur. La protection de `main` des dépôts délégués est la vraie barrière.
+- Pièges : `docker exec` ne propage pas la mort de son client (retrouver la session par
+  `docker top` et la tuer de l'hôte) ; un `LIKE '<slug>__%'` sur un nom de schéma est faux (`_` =
+  joker) : préfixe exact ; ajouter un paramètre positionnel à une méthode du moteur casse les
+  doubles de `lab-mcp/tests` (passer en mot-clé).
+- Essais : `bash lab-mcp/tests/relais/run.sh`, `bash automatisation/tests/relais/run.sh`,
+  `bash scripts/tests/preview/run.sh`, `npm run test:engine` (lab-admin).
+- **Non éprouvé** : connexion device réelle, `claude -p` avec ces listes, push depuis une vraie
+  image d'espace, parcours complet sur une vraie app.
+
 **oauth-hub à l'installation** : `python manage.py provider_credentials status|set <slug>`
 (secret sur l'entrée standard seulement). `install.sh` demande à la fin client_id et secret de
 la fiche GitHub si elle est incomplète (terminal requis) ; `install.sh --check` et

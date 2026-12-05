@@ -178,6 +178,16 @@ def routes(engine: Engine) -> list[Route]:
 
     async def design_close(r, c): return await call("design_workspace_close", c)
 
+    # (relais, I2) — superutilisateur seul ; aucun outil MCP.
+    def deleg(r): return {"app": r.path_params["app"], "uid": r.path_params["uid"]}   # noqa: E306
+    async def delegations(r, c): return await call("delegations", c)
+    async def delegation_put(r, c): return await call("delegation_put", c, **deleg(r))     # corps vide (ignoré)
+    async def delegation_delete(r, c): return await call("delegation_delete", c, **deleg(r))
+    async def relais(r, c): return await call("relais", c)
+    async def relais_stop(r, c): return await call("relais_stop", c, reason=(await body(r)).get("reason"))
+    async def relais_resume(r, c): return await call("relais_resume", c)
+    async def relais_observe(r, c): return await call("relais_observe", c)
+
     async def db_password(request: Request) -> Response:
         """Le seul secret que l'API rende : jamais mis en cache, ni par le navigateur ni par un relais."""
         caller = request.scope.get("lab.caller")
@@ -253,6 +263,10 @@ def routes(engine: Engine) -> list[Route]:
         R("/projects/{app}/workspace", ws_open, "POST"), R("/projects/{app}/workspace", ws_close, "DELETE"),
         R("/design/workspace", design_open, "POST"), R("/design/workspace", design_close, "DELETE"),
         R("/jobs/{job_id}", job, "GET"),
+        R("/delegations", delegations, "GET"),
+        R("/delegations/{app}/{uid}", delegation_put, "PUT"), R("/delegations/{app}/{uid}", delegation_delete, "DELETE"),
+        R("/relais", relais, "GET"), R("/relais/stop", relais_stop, "POST"),
+        R("/relais/resume", relais_resume, "POST"), R("/relais/observe", relais_observe, "POST"),
         Route(P + "/hooks/github/{app}", hook, methods=["POST"]),
         Route(P + "/ws-auth", ws_auth, methods=["GET"]),
         Route("/mcp/healthz", healthz, methods=["GET"]),

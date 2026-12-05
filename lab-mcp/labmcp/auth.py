@@ -7,6 +7,11 @@ Deux entrées, trois sortes de jeton :
 | MCP `/mcp` | jeton Keycloak `azp = lab-mcp` | un dev INITIALISÉ (`.devs`), sinon refus |
 | MCP `/mcp` | jeton d'espace de travail (`labws_…`) | le dev de l'espace, LIMITÉ au projet ouvert |
 | web `/mcp/api/…` | jeton Keycloak `azp = lab-admin` | tout compte de lab-admin — chaque route décide ensuite |
+| les deux | jeton Keycloak `azp = lab-relais` (chantier « relais », I1) | un uid de `LAB_RELAIS_UIDS` INSCRIT, développeur ordinaire (jamais superutilisateur) ; sinon refus |
+
+Jeton d'espace (chantier « relais », I3) : l'espace est celui de son propriétaire OU d'un délégué.
+La délégation est REVÉRIFIÉE à chaque appel : retirée ou suspendue ⇒ le jeton est refusé comme
+un jeton révoqué (401), même si le conteneur n'est pas encore fermé.
 
 Un jeton Keycloak passe toujours : signature par le realm `ssolab` (JWKS),
 expiration, émetteur, `typ == Bearer`, puis `azp` EXACT pour l'entrée visée. Un
@@ -38,6 +43,9 @@ from .errors import LabError
 from .registry import Registry, valid_uid
 
 WEB_CLIENT_ID = "lab-admin"
+RELAIS_CLIENT_ID = "lab-relais"   # accepté aux DEUX entrées, pour les seuls uid de LAB_RELAIS_UIDS (I1)
+RELAIS_REFUSED = "Le client 'lab-relais' est réservé au compte du relais."
+WS_REVOKED = "Jeton d'espace de travail inconnu ou révoqué (espace fermé ?)."
 DEV_GROUP = "developers"
 WS_TOKEN_PREFIX = "labws_"
 
@@ -51,6 +59,7 @@ class Caller:
     in_developers: bool = False   # d'après le claim `groups` du jeton
     initialized: bool = False     # ∈ .devs
     scope_app: str | None = None  # jeton d'espace : seul projet sur lequel il agit
+    delegated: bool = False       # jeton d'espace d'un DÉLÉGUÉ (relais, I3) : liste d'opérations réduite
     email: str = ""               # claim `email` : seule adresse vers laquelle part un email d'essai SMTP
     # Jeton Keycloak de l'appelant : ne sert qu'à demander SON jeton GitHub à
     # oauth-hub. Vide pour un jeton d'espace. Jamais dans repr() ni dans un journal.
@@ -84,13 +93,18 @@ class Authenticator:
                 raise LabError("forbidden", "Un jeton d'espace de travail ne vaut que pour l'entrée MCP.")
             found = self._ws_lookup(token)
             if not found:
-                raise LabError("unauthorized", "Jeton d'espace de travail inconnu ou révoqué (espace fermé ?).")
+                raise LabError("unauthorized", WS_REVOKED)
             uid, app = found
             if not self.registry.is_dev(uid):
                 raise LabError("forbidden", f"Le compte '{uid}' n'est plus un développeur inscrit.")
+            # (relais, I3) Espace d'un autre que le propriétaire : seulement tant que la délégation
+            # tient — relu ICI, à chaque appel (`.delegations` et suspension, sans cache).
+            delegated = self.registry.app_owner(app) != uid
+            if delegated and not self.registry.is_delegate(app, uid):
+                raise LabError("unauthorized", WS_REVOKED)
             # Jamais superutilisateur par un jeton d'espace : il est limité à UN projet.
             return Caller(username=uid, uid=uid, entrance="mcp", in_developers=True,
-                          initialized=True, scope_app=app)
+                          initialized=True, scope_app=app, delegated=delegated)
 
         try:
             key = self._jwks.get_signing_key_from_jwt(token)
@@ -107,6 +121,8 @@ class Authenticator:
             raise LabError("unauthorized", "Jeton invalide : un jeton d'accès est attendu.")
         expected = self.cfg.client_id if entrance == "mcp" else WEB_CLIENT_ID
         azp = claims.get("azp")
+        if azp == RELAIS_CLIENT_ID:
+            return self._relais(claims, token, entrance)
         if azp != expected:
             raise LabError("forbidden",
                            f"Jeton émis pour le client '{azp}' : cette entrée n'accepte que '{expected}'.")
@@ -131,3 +147,17 @@ class Authenticator:
                 "(l'inscription se fait à la première connexion à lab-admin).",
             )
         return caller
+
+    def _relais(self, claims: dict, token: str, entrance: str) -> Caller:
+        """(relais, I1) Jeton `azp = lab-relais`, signature/expiration/émetteur/`typ` déjà vérifiés :
+        admis aux deux entrées si et seulement si son uid est dans LAB_RELAIS_UIDS ET inscrit. Un
+        développeur ORDINAIRE en sort, jamais le superutilisateur. Aucun repli sur un autre client."""
+        username = str(claims.get("preferred_username") or "")
+        if not (valid_uid(username) and username in self.cfg.relais_uids and self.registry.is_dev(username)):
+            raise LabError("forbidden", RELAIS_REFUSED)
+        groups = claims.get("groups") or []
+        return Caller(
+            username=username, uid=username, entrance=entrance, is_superuser=False,
+            in_developers=isinstance(groups, list) and DEV_GROUP in groups,
+            initialized=True, email=str(claims.get("email") or ""), token=token,
+        )

@@ -55,6 +55,9 @@ from .config import Config
 from .errors import LabError
 
 HEARTBEAT = ".local/share/code-server/heartbeat"  # touché par code-server tant qu'une fenêtre est connectée
+# (relais, I4bis) Touché par l'orchestrateur du relais toutes les 60 s pendant une session d'agent
+# (`docker exec … claude -p` ne passe ni par la passerelle ni par code-server).
+AGENT_ACTIVITY = ".lab/agent-activity"
 
 # Cibles d'ouverture (API.md §3.6) : cible → (sous-dossier servi par la passerelle, paramètres de l'URL).
 # Contrat claude-code-app-builder v3 : Claude n'est plus proposé dans l'écran de conversation ACP
@@ -208,9 +211,13 @@ class WorkspaceManager:
 
     # ── cycle de vie ────────────────────────────────────────────────────────
     async def open(self, owner: str, app: str, viewer: str, gh_token: str,
-                   author: tuple[str, str] | None = None, target: str = "editor") -> dict:
+                   author: tuple[str, str] | None = None, target: str = "editor",
+                   delegated: bool = False) -> dict:
         """Ouvre (ou rejoint) l'espace de `owner` sur `app` ; rend l'URL à ticket de la cible
-        demandée (éditeur ou conversation — le même espace, la même session)."""
+        demandée (éditeur ou conversation — le même espace, la même session).
+
+        (relais, I4) `owner` est celui qui TRAVAILLE : le propriétaire du projet, ou un délégué
+        (`delegated`, étiquette Docker `lab.ws.delegated=1`) — jamais l'un pour l'autre."""
         sub, _ = TARGETS[target]
         async with self._lock:
             await self.reconcile()
@@ -229,7 +236,10 @@ class WorkspaceManager:
                         f"{self.cfg.ws_idle_min:g} min sans activité).",
                         open=len(self._ws), max=self.cfg.ws_max,
                     )
-                current = await self._start(owner, app, viewer, gh_token, author)
+                # `delegated` en mot-clé, et seulement s'il est vrai : la signature d'avant reste valable
+                # pour un appelant (ou un double de test) qui ne connaît pas les délégations.
+                current = await self._start(owner, app, viewer, gh_token, author,
+                                            **({"delegated": True} if delegated else {}))
             # La cible demandée doit répondre avant que l'URL ne parte (sinon la première page
             # serait un 502). Espace neuf : une seule attente, celle de la cible. Espace rejoint :
             # l'éditeur y tourne déjà (comportement inchangé) ; le service de conversation, lui,
@@ -243,7 +253,7 @@ class WorkspaceManager:
                     "reused": reused, "ticket_expires_in": TICKET_TTL, "workspace": current.view()}
 
     async def _start(self, owner: str, app: str, viewer: str, gh_token: str,
-                     author: tuple[str, str] | None) -> Workspace:
+                     author: tuple[str, str] | None, delegated: bool = False) -> Workspace:
         cfg = self.cfg
         clone, home = self.clone(owner, app), self.home(owner)
         if not os.path.isdir(clone):
@@ -256,7 +266,8 @@ class WorkspaceManager:
             # Auteur des commits (I7) : le compte GitHub du propriétaire, connu en même temps que
             # son jeton. Sans jeton, pas d'identité : rien n'est inventé.
             env["LAB_GIT_AUTHOR_NAME"], env["LAB_GIT_AUTHOR_EMAIL"] = author
-        await self._launch(owner, labels=[f"lab.ws.app={app}"],
+        labels = [f"lab.ws.app={app}"] + (["lab.ws.delegated=1"] if delegated else [])
+        await self._launch(owner, labels=labels,
                            # Deux montages, et rien d'autre : le projet et la maison du dev.
                            mounts=["-v", f"{clone}:/work/{app}", "-v", f"{home}:/home/coder"], env=env)
         ws = Workspace(uid=owner, app=app, token_hash=_h(token), opened_by=viewer, with_github=bool(gh_token),
@@ -445,8 +456,12 @@ class WorkspaceManager:
         — aucune requête ne passe pendant qu'un tour d'assistant dure, et code-server ne bat pas si
         l'éditeur n'est pas ouvert : sans ce signe, l'espace serait fermé sous une conversation en
         cours. Service absent, en erreur ou rendant n'importe quoi ⇒ IGNORÉ : ni une raison de
-        garder l'espace, ni une raison de le fermer."""
-        last = max(ws.last_activity, await self._chat_activity(ws))
+        garder l'espace, ni une raison de le fermer.
+
+        Quatrième signe (chantier relais, I4bis) : la date de `<maison>/.lab/agent-activity`, touché
+        par l'orchestrateur pendant une session d'agent. Mêmes gardes que le battement : au-delà de
+        l'horloge + CLOCK_SLACK, ignoré. Vaut pour tout espace."""
+        last = max(ws.last_activity, await self._chat_activity(ws), self._agent_activity(ws))
         r = await self._probe(ws, "healthz")
         try:
             beat = float(r.json().get("lastHeartbeat") or 0) / 1000 if r is not None and r.status_code == 200 else 0
@@ -465,6 +480,18 @@ class WorkspaceManager:
             if beat > time.time() + CLOCK_SLACK:
                 beat = 0
         return max(last, beat)
+
+    def _agent_activity(self, ws: Workspace) -> float:
+        """(relais, I4bis) Date de modification de `<maison>/.lab/agent-activity`, en secondes ; 0 si
+        le fichier est absent ou illisible, ou si sa date est dans le futur (le dev tient sa maison :
+        une date infinie garderait l'espace ouvert indéfiniment)."""
+        try:
+            mtime = os.stat(os.path.join(self.home(ws.uid), AGENT_ACTIVITY)).st_mtime
+        except (OSError, ValueError):
+            return 0
+        if not math.isfinite(mtime) or mtime <= 0 or mtime > time.time() + CLOCK_SLACK:
+            return 0
+        return mtime
 
     async def _chat_activity(self, ws: Workspace) -> float:
         """Dernière activité déclarée par le service de conversation, en secondes ; 0 si elle est

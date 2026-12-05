@@ -29,7 +29,10 @@
 # https sans identifiant — c'est avec SON jeton (GH_TOKEN, fourni à l'espace de
 # travail) que le dev pousse.
 #
-# <uid> doit être le propriétaire de l'app, ou le superutilisateur.
+# <uid> doit être le propriétaire de l'app, le superutilisateur, ou un DÉLÉGUÉ de
+# l'app (chantier « relais », I4 : .delegations, sans effet pendant une
+# suspension — registry_is_delegate). Le clone d'un délégué est le SIEN :
+# <LAB_WORK_DIR>/<délégué>/<app>.
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 
@@ -52,8 +55,8 @@ APP_DIR="$(registry_app_dir "$APP")" || die "nom d'app invalide : '$APP'"
 [[ -e "$APP_DIR/.git" ]] || die "'$APP' n'est pas un projet enregistré (pas de dépôt git dans $(registry_app_relpath "$APP"))"
 
 OWNER="$(registry_app_owner "$APP")"
-if [[ "$OWNER" != "$DEV_UID" ]] && ! registry_is_superuser "$DEV_UID"; then
-  die "'$APP' n'appartient pas à « $DEV_UID »"
+if [[ "$OWNER" != "$DEV_UID" ]] && ! registry_is_superuser "$DEV_UID" && ! registry_is_delegate "$APP" "$DEV_UID"; then
+  die "'$APP' n'appartient pas à « $DEV_UID » (ni ne lui est délégué)"
 fi
 if ! registry_is_superuser "$DEV_UID" && ! registry_is_dev "$DEV_UID"; then
   die "« $DEV_UID » n'est pas un développeur inscrit (.devs)"

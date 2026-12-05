@@ -466,7 +466,11 @@ def cmd_env(service_env, out_file, info_file):
             if db != want or user != "dev_" + owner:
                 reasons.append(f"[env] le .env de l'app désigne {db}/{user} au lieu de {want}/dev_{owner} "
                                f"(base et rôle du propriétaire « {owner} »)")
-        info.update(database=db, schema=f"{slug}__essai", db_host=host, db_user=user)
+        # (relais, I5) `<slug>__essai` pour le propriétaire, `<slug>__<délégué>` pour un délégué.
+        suffix = p.get("schema_suffix") or "essai"
+        if suffix != "essai" and not re.fullmatch(r"[a-z][a-z0-9]{1,30}", suffix):
+            return finish([f"[env] suffixe de schéma d'essai inattendu : {shown(suffix)}"])
+        info.update(database=db, schema=f"{slug}__{suffix}", db_host=host, db_user=user)
     if reasons:
         return finish(reasons)
 
