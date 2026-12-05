@@ -23,7 +23,11 @@ done
 resultat() {  # resultat <is_error> <subtype> <texte>
   printf '{"type":"result","subtype":"%s","is_error":%s,"num_turns":3,"result":"%s","session_id":"%s"}\n' "$2" "$1" "$3" "$sid"
 }
-[[ "$prompt" == "Réponds uniquement par le mot OK." ]] && { [[ "$scen" == noauth ]] && { resultat true error "Invalid API key"; exit 1; }; resultat false success OK; exit 0; }
+REVOQUE="Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator."
+[[ "$prompt" == "Réponds uniquement par le mot OK." ]] && {
+  [[ "$scen" == noauth ]] && { resultat true error "Invalid API key"; exit 1; }
+  [[ "$scen" == revoque ]] && { resultat true error "$REVOQUE"; exit 1; }
+  resultat false success OK; exit 0; }
 
 phase="$(sed -n 's/^- phase : //p' /entree/mission.md)"
 echo "phase=$phase sid=$sid resume=${resume:-} maxt=${maxt:-} scen=$scen user=$(id -u) cwd=$PWD net=$(cat /sys/class/net/eth0/address 2>/dev/null | head -c 2)" >> /home/coder/.faux-appels
@@ -66,6 +70,8 @@ case "$scen" in
       # Le .git est en lecture seule : une écriture doit échouer.
       if touch /work/zzautoa/.git/hooks/pre-commit 2>/dev/null; then echo "GIT-INSCRIPTIBLE" >> /sortie/rapport.md; fi
     fi ;;
+  revoque)
+    resultat true error "$REVOQUE"; exit 1 ;;
   limite)
     if [[ -z "$resume" ]]; then modifier_tout; resultat true error "Claude AI usage limit reached|1762900000"; exit 1; fi
     ecrire_sorties normale "repris après limite" ;;
