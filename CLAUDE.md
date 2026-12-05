@@ -79,9 +79,9 @@ déjà l'essentiel, il lui manquait la 3ᵉ strate et le mécanisme d'amendement
 
 - **Tests backend** : toutes les apps en ont (≈ 1 500 au total), joués par `scripts/app-test.sh`
   avant la mise en service **sur le chemin à portes** (moteur). Depuis le 2026-12-05, les 12 apps de
-  `deploiement/` ont leur ligne `.owners` (chemin à portes, T1) ; seuls les services du cadriciel
-  (`storage`, `lab-admin`, `oauth-hub`, `app-builder`) passent encore par l'ancien ordre, sans tests :
-  les reconstruire par build → `app-test.sh` → `up -d --no-build`. Écrits par le chantier `chantiers/tests/` (contrat, rapports par
+  `deploiement/` et les quatre services du cadriciel (`storage`, `lab-admin`, `oauth-hub`, `app-builder`)
+  ont leur ligne `.owners` (chemin à portes, T1). Pour un service du cadriciel, cette ligne ne sert
+  qu'au chemin de déploiement : `app-remove.sh` refuse tout dossier à la racine sans `--superuser-app`. Écrits par le chantier `chantiers/tests/` (contrat, rapports par
   secteur — non versionnés : ils décrivent des défauts). Ils ont révélé une trentaine de défauts
   réels, dont plusieurs trous de cloisonnement (traversée de chemin dans
   `traitement-de-fichiers-compils`, prise de contrôle d'un arbre dans `arbre-genealogique`,
@@ -471,6 +471,11 @@ Le cadriciel suit la même discipline : toute tâche de plusieurs lots a son `to
 - **Un comparateur se teste sur un écart provoqué**, pas seulement sur un cas identique : celui de
   la bascule ne comptait qu'une table par schéma (une boucle `while read` autour de
   `docker exec -i` se fait manger son entrée) et annonçait « identique » à tort.
+- **`app-remove.sh` ne s'essaie jamais sur un « faux lab » avec un nom d'app réel** : son filet
+  Docker supprime tout conteneur étiqueté `com.docker.compose.project=<app>`, quel que soit le
+  dossier passé — un essai dans un dossier jetable a ainsi supprimé les conteneurs de `storage`
+  (2026-12-05, ~2 min de coupure, rien perdu : `up -d --no-build`). Essai : noms inexistants et faux
+  `docker`/`curl`/`git` en tête du `PATH`.
 - **Un contrôle qui arrête une procédure au milieu laisse l'app arrêtée** : une comparaison de
   mot de passe faussée par un retour à la ligne a coupé `conciergerie` une minute. Tout contrôle
   placé après l'arrêt d'une app doit avoir été éprouvé avant, ou être suivi d'une remise en route.
