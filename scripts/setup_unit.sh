@@ -171,8 +171,32 @@ fi
 BACKEND_TESTS="non-lancé"
 if $GATED; then
   _dc() { docker compose --project-directory "$APP_DIR_UNIT" -f "$APP_DIR_UNIT/docker-compose.yml" "$@"; }
+  # Image en service gardée sous <image>:en-service le temps du build et des tests. Avec le
+  # magasin d'images containerd (Docker 29), le build déplace l'étiquette sur la nouvelle image
+  # et l'ancienne, sans nom, DISPARAÎT — conteneur en service compris (constaté le 2026-12-05 sur
+  # analyse-lora). Sans cette garde, un test rouge laissait `<image>:latest` sur l'image refusée :
+  # un `docker compose up -d` ultérieur l'aurait mise en service sans tests.
+  _GARDEES=()
+  while IFS= read -r _svc; do
+    [[ -n "$_svc" ]] || continue
+    _cid="$(_dc ps -q "$_svc" 2>/dev/null | head -1)"; [[ -n "$_cid" ]] || continue
+    _run="$(docker inspect -f '{{.Image}}' "$_cid" 2>/dev/null)"; [[ -n "$_run" ]] || continue
+    _ref="$(docker inspect -f '{{.Config.Image}}' "$_cid" 2>/dev/null)"; [[ -n "$_ref" ]] || continue
+    [[ "${_ref##*/}" == *:* ]] || _ref="$_ref:latest"
+    docker image inspect "$_run" > /dev/null 2>&1 || continue
+    docker tag "$_run" "${_ref%:*}:en-service" 2> /dev/null && _GARDEES+=("$_ref|${_ref%:*}:en-service")
+  done < <(_dc config --format json 2>/dev/null | jq -r '.services | to_entries[] | select(.value.build != null) | .key')
+  _images_restaurer() {  # build ou tests rouges : les étiquettes reviennent sur les images en service
+    local g
+    for g in "${_GARDEES[@]}"; do
+      docker tag "${g#*|}" "${g%%|*}" && echo "  étiquette ${g%%|*} remise sur l'image en service"
+      docker rmi "${g#*|}" > /dev/null 2>&1 || true
+    done
+    docker image prune -f > /dev/null 2>&1 || true
+  }
   echo -e "\033[0;36m══ $APP_NAME — build (la version en service n'est pas touchée)\033[0m"
   if ! _dc build 2>&1 | sed 's/^/  /'; then
+    _images_restaurer
     echo -e "\033[0;31m✗ ERROR : $APP_NAME — build en échec. Rien n'a été mis en service ; la version précédente tourne toujours.\033[0m" >&2
     exit 1
   fi
@@ -182,6 +206,7 @@ if $GATED; then
   BACKEND_TESTS="$(printf '%s\n' "$_test_out" | sed -n 's/^RESULTAT=//p' | tail -1)"
   [[ -n "$BACKEND_TESTS" ]] || BACKEND_TESTS="ko"
   if [[ $_test_rc -ne 0 || "$BACKEND_TESTS" == "ko" ]]; then
+    _images_restaurer
     echo -e "\033[0;31m✗ ERROR : $APP_NAME — tests backend ROUGES. Le déploiement s'arrête ici : rien n'a été mis en service, la version précédente tourne toujours.\033[0m" >&2
     exit 1
   fi
@@ -230,6 +255,7 @@ if $GATED; then
     exit 1
   fi
   # Les images remplacées n'ont plus de nom : on ne les laisse pas s'empiler.
+  for _g in "${_GARDEES[@]}"; do docker rmi "${_g#*|}" > /dev/null 2>&1 || true; done
   docker image prune -f > /dev/null 2>&1 || true
 elif ! bash "$SCRIPT_DIR/recompose_docker.sh" --app "$APP_NAME" --force; then
   echo -e "\033[0;31m✗ ERROR : $APP_NAME — build ou démarrage des containers en échec (voir le journal ci-dessus).\033[0m" >&2
@@ -263,14 +289,26 @@ bash "$SCRIPT_DIR/complete_404.sh" > /dev/null 2>&1 \
 if $GATED; then
   echo -e "\033[0;36m══ $APP_NAME — test de cloisonnement (lab-runner)\033[0m"
   CLOISON="non-lancé"
-  _run="$(docker exec lab-runner curl -s --max-time 900 -X POST -H 'Content-Type: application/json' \
-            -d "{\"app\":\"${APP_NAME}\"}" "http://localhost:4300/run" 2>/dev/null || true)"
-  case "$(jq -r 'if type == "array" then (if length == 0 then "absent" elif all(.[]; .status == "PASSED") then "ok" else "ko" end) else "non-lancé" end' <<< "$_run" 2>/dev/null)" in
-    ok)     CLOISON="ok" ;;
-    ko)     CLOISON="ko" ;;
-    absent) CLOISON="absent" ;;
-    *)      CLOISON="non-lancé" ;;
-  esac
+  _cloison() {
+    _run="$(docker exec lab-runner curl -s --max-time 900 -X POST -H 'Content-Type: application/json' \
+              -d "{\"app\":\"${APP_NAME}\"}" "http://localhost:4300/run" 2>/dev/null || true)"
+    case "$(jq -r 'if type == "array" then (if length == 0 then "absent" elif all(.[]; .status == "PASSED") then "ok" else "ko" end) else "non-lancé" end' <<< "$_run" 2>/dev/null)" in
+      ok)     CLOISON="ok" ;;
+      ko)     CLOISON="ko" ;;
+      absent) CLOISON="absent" ;;
+      *)      CLOISON="non-lancé" ;;
+    esac
+  }
+  _cloison
+  # Un test lancé à la seconde où les conteneurs sont recréés peut trouver l'app injoignable
+  # (Caddy n'a pas encore suivi les nouvelles adresses) : les trois cas échouent ensemble,
+  # refus compris (constaté le 2026-12-05 sur analyse-lora, vert 60 s plus tard). Un seul
+  # nouvel essai, 30 s après ; un vrai défaut de cloisonnement reste rouge.
+  if [[ "$CLOISON" == ko || "$CLOISON" == non-lancé ]]; then
+    echo "  premier essai : $CLOISON — nouvel essai dans 30 s (app peut-être pas encore joignable)"
+    sleep 30
+    _cloison
+  fi
   registry_record_deployed "$APP_NAME" - "$CLOISON" || true
   case "$CLOISON" in
     ok)     echo -e "\033[0;32m✓ Cloisonnement : tous les tests passent.\033[0m" ;;
