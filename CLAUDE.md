@@ -78,8 +78,10 @@ déjà l'essentiel, il lui manquait la 3ᵉ strate et le mécanisme d'amendement
 ### Tests : état au 2026-10-12
 
 - **Tests backend** : toutes les apps en ont (≈ 1 500 au total), joués par `scripts/app-test.sh`
-  avant la mise en service **sur le chemin à portes** (moteur). `setup2.sh` sur une app historique ne
-  les joue pas (T1 de `to_do_global.md`) : la reconstruire par build → `app-test.sh` → `up -d --no-build`. Écrits par le chantier `chantiers/tests/` (contrat, rapports par
+  avant la mise en service **sur le chemin à portes** (moteur). Depuis le 2026-12-05, les 12 apps de
+  `deploiement/` ont leur ligne `.owners` (chemin à portes, T1) ; seuls les services du cadriciel
+  (`storage`, `lab-admin`, `oauth-hub`, `app-builder`) passent encore par l'ancien ordre, sans tests :
+  les reconstruire par build → `app-test.sh` → `up -d --no-build`. Écrits par le chantier `chantiers/tests/` (contrat, rapports par
   secteur — non versionnés : ils décrivent des défauts). Ils ont révélé une trentaine de défauts
   réels, dont plusieurs trous de cloisonnement (traversée de chemin dans
   `traitement-de-fichiers-compils`, prise de contrôle d'un arbre dans `arbre-genealogique`,

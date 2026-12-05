@@ -238,14 +238,20 @@ en service ».
       `deploiement/` et ne marche plus depuis la bascule (carto-lab, lot 2).
 - [ ] 2026-11-08 : `.keycloak-client-opts` reste suivi par git dans conciergerie, analyse-lora et
       arbre-genealogique (`git ls-files`) — la case de conciergerie était cochée à tort, décochée.
-- [ ] Ligne `.owners` `<app>:sacha` pour les 12 apps historiques, une fois chacune conforme. Elles
-      passent alors au chemin à portes : build pendant que l'ancienne version tourne, tests, puis
-      `up -d --no-build`.
+- [x] Ligne `.owners` `<app>:sacha` pour les 12 apps de `deploiement/` (2026-12-05). Avant : portes de
+      qualité 12/12, image étiquetée = image en service 12/12, `app-test.sh` vert 12/12 sur l'image en
+      service (et sur les 4 services du cadriciel, non basculés : à décider à part). Elles passent au
+      chemin à portes à leur prochain déploiement.
 - [ ] `setup2.sh <app> --from-origin` (passe par `app-sync`), puis retrait de la branche non gatée de `setup_unit.sh`.
 - **Test.** Redéployer analyse-lora :
   - l'identifiant d'image ne change qu'après des tests verts ;
   - un test rouge provoqué laisse l'ancienne version en service ;
   - `.lab-state/deployed/<app>.json` porte les deux verdicts.
+  - **Joué le 2026-12-05** : les trois points sont vrais (nouvelle image mise en service après les
+    tests ; `LAB_TEST_TIMEOUT=1` → arrêt, conteneur et `deployed.json` inchangés). Deux défauts
+    trouvés, corrigés par la PR « image en service gardée » : l'image en service disparaissait au
+    build (magasin containerd), laissant l'étiquette sur l'image refusée ; le test de cloisonnement,
+    lancé trop tôt, échouait sur les trois cas (second essai 30 s après).
 
 ### T2 — Un point d'entrée unique et une installation sans surprise · P2 · S–M
 
