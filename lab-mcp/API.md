@@ -1,4 +1,4 @@
-# API du moteur du lab — description faisant foi (contrat multi-dev, I5 v11, I9 v7, I10 v9 ; espace-chat v1 ; app-builder-lab v1 ; essai-dev v1 ; modules v1 ; claude-code-app-builder v3)
+# API du moteur du lab — description faisant foi (contrat multi-dev, I5 v11, I9 v7, I10 v9 ; espace-chat v1 ; app-builder-lab v1 ; essai-dev v1 ; modules v1 ; claude-code-app-builder v3 ; relais v1)
 
 Écrite à partir de ce que le code rend réellement (`labmcp/engine.py`). Là où la table d'I5 et ce
 document divergent sur une **forme**, ce document l'emporte.
@@ -55,6 +55,23 @@ d'essai ne bloque ni un déploiement ni un test du même projet, et inversement.
 (décision D11 du contrat). Rien d'existant ne change : un job `modules` ne bloque ni ne se fait bloquer
 par un `tests_all`, un déploiement ou un test.
 
+**Ajout du chantier « relais » (contrat v1, I1–I5, I4bis)** — compatible :
+- **troisième client Keycloak** accepté, `azp = lab-relais`, **aux deux entrées**, pour les seuls uid
+  de `LAB_RELAIS_UIDS` (variable du moteur, CSV, défaut `relais`) **inscrits** ; sinon `403 forbidden`
+  « Le client 'lab-relais' est réservé au compte du relais. ». Il en sort un développeur ordinaire,
+  jamais le superutilisateur (§1) ;
+- **délégations** (`.delegations`, `<app>:<uid>`, écrit par le moteur seul) : un **délégué** agit sur le
+  projet d'un autre par une liste fermée d'opérations, dans **son** espace (`ws-<délégué>`), **son**
+  clone et à **son** adresse d'essai ; sept routes d'administration, **web seulement, superutilisateur
+  seulement**, aucun outil MCP (§3.11) ;
+- champs **ajoutés pour tous** : `access` (`"owner" | "delegate" | "superuser"`) sur chaque élément de
+  `GET /projects` et sur `GET /projects/<app>` (§3.2) ; `uid` de la réponse de
+  `POST /projects/<app>/workspace` est **l'uid de l'espace** (celui du délégué quand c'est lui qui
+  ouvre ; inchangé sinon, §3.6) ;
+- quatrième signe d'activité d'un espace : `<maison>/.lab/agent-activity` (§3.6).
+Rien ne change pour un appelant qui n'est ni délégué ni le relais. Le jeton d'espace du propriétaire
+garde ses quinze outils.
+
 **Écarts avec la table d'I5** :
 - routes **en plus** : `GET /mcp/api/groups` (v6) ; `GET /mcp/api/me/database-password`,
   `POST` et `DELETE /mcp/api/me/pgadmin` (I9, v7 — §3.7, formes reprises telles quelles du contrat) ;
@@ -73,6 +90,7 @@ par un `tests_all`, un déploiement ou un test.
 |---|---|---|
 | web | `https://<DOMAIN>/mcp/api` | jeton d'accès Keycloak **`azp = lab-admin`** (celui que le frontend de lab-admin a déjà) |
 | MCP | `https://<DOMAIN>/mcp` | jeton d'accès Keycloak `azp = lab-mcp`, ou jeton d'espace de travail (`labws_…`) |
+| web **et** MCP | les deux ci-dessus | (relais, I1) jeton d'accès Keycloak **`azp = lab-relais`** — accepté seulement si `preferred_username` ∈ `LAB_RELAIS_UIDS` **et** inscrit (`.devs`) ; sinon `403 forbidden`, `detail` fixe « Le client 'lab-relais' est réservé au compte du relais. » (aucun repli). Mêmes contrôles que les autres jetons (signature, expiration, émetteur, `typ = Bearer`). L'appelant obtenu est un **développeur ordinaire** — `is_superuser: false` même si l'uid était le superutilisateur ; son jeton sert à demander **son** jeton GitHub à oauth-hub |
 
 Chaque route web et l'outil MCP correspondant appellent **la même opération** du moteur : mêmes
 contrôles, même objet rendu, même erreur. Correspondance :
@@ -100,6 +118,8 @@ contrôles, même objet rendu, même erreur. Correspondance :
 | `job` | `GET /jobs/<id>` | `job_status` |
 | `preview_deploy` / `preview_status` / `preview_stop` | `POST` / `GET` / `DELETE /projects/<app>/preview` | `preview_deploy` / `preview_status` / `preview_stop` |
 | `smtp_status` | — | `smtp_status` |
+| `delegations` / `delegation_put` / `delegation_delete` | `GET /delegations` · `PUT` / `DELETE /delegations/<app>/<uid>` | — (relais, §3.11) |
+| `relais` / `relais_stop` / `relais_resume` / `relais_observe` | `GET /relais` · `POST /relais/stop` · `POST /relais/resume` · `POST /relais/observe` | — (relais, §3.11) |
 
 Conventions de l'entrée web :
 - corps de requête et de réponse en JSON (`Content-Type: application/json`) ; corps de requête ≤ 256 Ko
@@ -127,7 +147,7 @@ reformulé. Entrée MCP : le même objet, en JSON, dans le texte de l'erreur d'o
 | `error` | HTTP | Quand | Champs en plus |
 |---|---|---|---|
 | `unauthorized` | 401 | jeton absent, invalide, expiré, jeton d'identité | — |
-| `forbidden` | 403 | jeton d'un autre client que celui de l'entrée ; compte hors `developers` ou d'uid invalide ; action réservée au superutilisateur ; action interdite à un jeton d'espace ; signature de webhook invalide | — |
+| `forbidden` | 403 | jeton d'un autre client que celui de l'entrée ; jeton `lab-relais` d'un compte qui n'est pas le relais ; compte hors `developers` ou d'uid invalide ; action réservée au superutilisateur ; action interdite à un jeton d'espace ; création de projet par le relais ; signature de webhook invalide | — |
 | `not_initialized` | 409 | compte éligible mais `me/init` pas encore fait | — |
 | `not_found` | 404 | projet, job ou dev **inconnu, ou qui n'appartient pas à l'appelant** — volontairement indistinct | — |
 | `invalid` | 400 | argument refusé (nom, sha, clé gérée par le lab, corps illisible, champ manquant, origine non GitHub…) | `reasons: [str]` parfois |
@@ -164,6 +184,20 @@ déploiement (`result.step = "validate"`, `result.reasons = ["[code] …"]`, §4
 
 `<app>` : nom du projet. Toute route `/projects/<app>…` exige que le projet existe **et**
 appartienne à l'appelant (ou que l'appelant soit le superutilisateur) — sinon `404 not_found`.
+
+**Délégué (chantier « relais », I3).** Un **délégué** d'un projet est un uid présent pour ce projet dans
+`.delegations`, inscrit (`.devs`), différent du propriétaire, non superutilisateur, différent de
+`essai` ; seuls les projets de `deploiement/` se délèguent ; **aucune délégation n'a d'effet pendant
+une suspension** (§3.11). Sur un projet qui lui est délégué, un délégué peut appeler, par son jeton
+Keycloak (web ou MCP), **et seulement** : `project`, `logs`, `env_list`, `run_tests`, `job`, `commits`,
+`preview_deploy`, `preview_status`, `preview_stop`, `workspace_open`, `workspace_close`,
+`open_ticket` (`scope: "app"`). Toute autre opération sur ce projet (`deploy`, `env_get`, `env_set`,
+`env_unset`, `sql`, `smtp_status`, `PUT …/smtp`, `PUT …/auto-deploy`…) rend `404 not_found` avec le
+**même** `detail` qu'un projet inconnu ; un projet non délégué aussi. La délégation est relue à chaque
+appel. Ses propres affaires (`create_app`, `check_name`, profils SMTP) restent ouvertes au délégué
+comme à tout dev — **sauf pour un uid de `LAB_RELAIS_UIDS`** : `POST /projects` / `create_app` →
+`403 forbidden` « Le relais ne crée pas de projet. » (contrôle par uid, quel que soit le client).
+`GET /jobs/<id>` : un délégué voit les jobs qu'il a lancés tant que le projet lui est délégué.
 Sauf `GET /me` et `POST /me/init`, toute route exige un dev initialisé : sinon `403 forbidden`
 (compte non éligible) ou `409 not_initialized`.
 
@@ -243,13 +277,14 @@ atteint déjà directement tout `/projects/<app>…`.
 ### 3.2 Projets (G4, G5, G9)
 
 #### `GET /projects` ✅ — `?as=<uid>` (superutilisateur)
-Un dev voit ses projets. Le superutilisateur voit **tous** les projets du lab sans `?as=`, ceux
-d'un dev avec.
+Un dev voit ses projets **et** (relais, I3) ceux qui lui sont délégués. Le superutilisateur voit
+**tous** les projets du lab sans `?as=`, ceux d'un dev (et ses délégations) avec.
 
 ```json
 {"count": 1, "projects": [{
   "name": "mon-app",
   "owner": "hassan",
+  "access": "owner",           // (relais) "owner" : à l'appelant · "delegate" : délégué à l'appelant · "superuser" : vu par le superutilisateur, à un autre
   "kind": "application",       // (v10) "application" | "outil"
   "showcased": true,           // (v11) figure dans la vitrine publique (.app-descriptions, ligne non commentée)
   "description": "Suivi de capteurs LoRa : relevés, mesures…",   // (v11) sa description de vitrine, ou null
@@ -263,7 +298,7 @@ d'un dev avec.
   "state": "running",          // "running" | "partial" | "stopped" | "never_deployed" | "unknown"
   "deployed": {"sha": "6d7b9d5d…", "at": "2026-10-10T16:40:12+02:00",
                "tests": {"backend": "ok", "cloisonnement": "non-lancé"}},   // null si jamais déployé avec succès
-  "workspace": {"open": false},// true si l'espace du propriétaire est ouvert SUR CE projet
+  "workspace": {"open": false},// true si l'espace du propriétaire est ouvert SUR CE projet — pour un délégué : SON espace (ws-<délégué>)
   "github": {"status": "behind", "head": "4d63a070…", "behind": 2, "checked_at": "2026-10-11T08:12:47Z"}   // (v8)
 }]}
 ```
@@ -575,13 +610,29 @@ relié GitHub pour ouvrir son espace), `423 busy`, `503 unavailable` (image ou p
 
 Pas d'outil MCP correspondant (ni pour l'éditeur, ni pour la conversation).
 
+**Ouvert par un délégué (chantier « relais », I4)** ✅ (moteur seul, Docker remplacé par un double) —
+l'espace est indexé par **celui qui travaille** : un délégué ouvre **`ws-<délégué>`**, jamais l'espace
+du propriétaire (qui n'est pas touché, même s'il est ouvert). Clone : `work-clone.sh <délégué> <app>` →
+`<LAB_WORK_DIR>/<délégué>/<app>` ; maison `<LAB_WORK_DIR>/<délégué>/.home` ; `GH_TOKEN` = le jeton
+GitHub **du délégué** (oauth-hub, avec son jeton Keycloak) ; identité git de **son** compte GitHub ;
+`LAB_UID=<délégué>` ; étiquette Docker supplémentaire `lab.ws.delegated=1`. Réponse : la forme
+ci-dessus, `uid` = le délégué (le champ `uid` est **l'uid de l'espace**, pour tous). Propriétaire et
+superutilisateur : inchangés (`uid` = le propriétaire). L'espace d'un délégué est fermé dès que sa
+délégation est retirée par `DELETE /delegations/…` ou que le relais est suspendu (§3.11) ; et, même
+retirée à la main, la passerelle n'y laisse plus entrer personne et son jeton d'espace est refusé
+(`401`). Le moteur ne met jamais le clone à jour : c'est l'agent qui fait `git fetch` / `git switch`
+dans l'espace. `DELETE /projects/<app>/workspace` par un délégué ferme **son** espace.
+
 #### `DELETE /projects/<app>/workspace` ✅ → `{"app", "closed": true}`
 `closed: false` si l'espace n'était pas ouvert sur ce projet. Fermer l'espace ferme l'éditeur **et**
 les conversations (c'est le même conteneur). Un espace se ferme aussi seul après `LAB_WS_IDLE_MIN`
 (30) minutes sans activité. Compte comme activité : une requête du dev passée par la passerelle,
 une fenêtre de l'éditeur connectée, ou une conversation où quelque chose se passe (message, tour
-d'assistant en cours — lu dans `GET /activity` du service de conversation). Un onglet de
-conversation simplement resté ouvert ne garde pas l'espace.
+d'assistant en cours — lu dans `GET /activity` du service de conversation), ou (relais, I4bis) une
+session d'agent — date de modification de `<maison>/.lab/agent-activity`, touché par l'orchestrateur
+du relais toutes les 60 s (vaut pour tout espace). Comme pour les autres signes, une date au-delà de
+l'horloge (+ 5 s) est **ignorée**. Un onglet de conversation simplement resté ouvert ne garde pas
+l'espace.
 
 Dans `GET /me` et `GET /devs`, `workspace` est `{"open": false}` ou l'objet `workspace` ci-dessus ;
 dans `GET /projects` et `GET /projects/<app>`, c'est `{"open": bool}` pour **ce** projet (donc `false`
@@ -792,6 +843,17 @@ superutilisateur qui construit, lit ou arrête l'essai du projet d'un autre agit
 propriétaire. Le moteur ne fait que lancer `scripts/app-preview.sh` et tenir le terme : aucune
 logique de réécriture, de base ni de Keycloak dans `labmcp/`.
 
+**Exception : un délégué (chantier « relais », I5)** ✅ (moteur contre le double du script ; refus du
+script réel : `scripts/tests/preview/run.sh` §11) — les trois routes appelées par un délégué agissent
+sur **son** adresse, `/dev-<délégué>/`, construite depuis **son** dossier de travail
+(`<LAB_WORK_DIR>/<délégué>/<app>` ; `409 no_workspace` s'il n'existe pas, même si celui du
+propriétaire existe), schéma **`<slug>__<délégué>`** dans la base du propriétaire (créé
+`AUTHORIZATION dev_<propriétaire>`, gardé d'un essai à l'autre — le `<slug>__essai` du propriétaire
+n'est jamais touché), client Keycloak `dev-<délégué>` aux groupes **exacts** du projet. Mêmes
+réponses. `app-preview.sh up <uid> <app>` accepte le propriétaire ou un délégué **non suspendu** ; un
+essai de délégué est démonté par la veille dès que la délégation ne tient plus, et arrêté par
+`DELETE /delegations/…` et `POST /relais/stop`.
+
 Objet **essai**, le même partout (clés dans cet ordre) :
 ```json
 {"state": "running", "current": true, "app": "mon-app",
@@ -845,7 +907,8 @@ mis en attente, il serait joué après lui), `503 unavailable`, `500 failed`.
 #### Terme d'un essai
 Le moteur démonte seul (`app-preview.sh down`) :
 - un essai **échu** : `LAB_PREVIEW_TTL_H` heures après `built_at` ;
-- un essai dont le **projet a été retiré** du lab, ou n'appartient plus à ce développeur ;
+- un essai dont le **projet a été retiré** du lab, ou n'appartient plus à ce développeur (ni ne lui
+  est délégué : délégation retirée ou suspendue) ;
 - un essai dont la date de construction est **illisible ou dans le futur** (plus de 5 min) : on ne
   sait pas son âge, il ne doit pas vivre indéfiniment.
 
@@ -978,6 +1041,94 @@ Sous le verrou du lab (`lab-lock.sh python -m labmcp.chain modules …`), délai
   longtemps — rien n'a été lancé), `"plan"` (plan devenu non réalisable, ou illisible), `"arguments"`
   (arguments ou réglages refusés par la chaîne elle-même), `"interne"`.
 
+### 3.11 Délégations et relais (chantier « relais », contrat v1, I2) ✅ (moteur seul, `tests/relais/run.sh`)
+
+**Accès** : les sept routes sont **réservées au superutilisateur** (`LAB_SUPERUSER`) — pour tout autre
+appelant, relais compris : `403 forbidden`, `detail` « Réservé au superutilisateur. ». Entrée **web
+seulement**, aucun outil MCP ; un jeton d'espace est refusé. Chaque écriture (PUT, DELETE, stop,
+resume) et chaque refus laisse une ligne d'audit (`op` : `delegation_put`, `delegation_delete`,
+`relais_stop`, `relais_resume`…).
+
+**Registre** — `.delegations` à la racine du dépôt (gitignoré), une ligne `<app>:<uid>` par délégation,
+`#` = commentaire ; écrit **par le moteur seul**, d'un bloc (fichier temporaire puis `rename`, mode
+0644) ; lu à chaque appel par `labmcp/registry.py` (`delegates(app)`) et `scripts/lib/registry.sh`
+(`registry_app_delegates <app>`, `registry_is_delegate <app> <uid>`). Une ligne qui ne respecte pas les
+règles du délégué (§3) reste écrite mais n'a aucun effet.
+
+**Suspension** — fichier `<LAB_STATE_DIR>/relais/suspendu`, JSON `{"by": uid, "at": iso, "reason": str}`.
+C'est son **existence** qui suspend : tant qu'il existe (même illisible), **toute** délégation est sans
+effet — moteur, `work-clone.sh` et `app-preview.sh` compris. Écrit et supprimé par le moteur seul
+(l'orchestrateur du relais ne fait que le lire, I7). Un fichier illisible est rendu
+`{"by": "", "at": <sa date de modification>, "reason": ""}`.
+
+#### `GET /delegations` → `{"delegations": [...], "suspended": null | {"by", "at", "reason"}}`
+```json
+{"delegations": [{"app": "carto-lab", "delegate": "relais", "owner": "sacha"}],
+ "suspended": null}
+```
+Les lignes **écrites** (formes valides), triées par `app` puis `delegate` — une suspension ne les
+efface pas, elle les rend sans effet (`suspended` le dit). `[]` si aucune.
+
+#### `PUT /delegations/<app>/<uid>` — corps vide (ignoré) → `{"app", "delegate", "created": true | false}`
+`created: false` : la ligne existait déjà (rien n'est réécrit). Refus — rien n'est écrit :
+
+| Erreur | `detail` |
+|---|---|
+| `404 not_found` | « Le projet « X » est inconnu. » |
+| `400 invalid`, `field: "app"` | « Les services du cadriciel ne se délèguent pas. » (projet hors `deploiement/`) |
+| `400 invalid`, `field: "delegate"` | « « essai » est réservé. » · « Le propriétaire n'a pas à être délégué. » · « Le superutilisateur n'a pas à être délégué. » · « « X » n'est pas un développeur inscrit. » (contrôlés dans cet ordre ; un uid mal formé reçoit le dernier) |
+
+Une délégation posée pendant une suspension est écrite, et prend effet à la reprise.
+
+#### `DELETE /delegations/<app>/<uid>` → `{"app", "delegate", "removed": bool, "workspace_closed": bool}`
+Retire la ligne (`removed: false` si elle n'existait pas — pas d'erreur). Si `ws-<uid>` est ouvert sur
+ce projet, il est fermé (son jeton `labws_` meurt avec lui) : `workspace_closed: true`. L'essai
+`/dev-<uid>/` de ce projet, s'il existe, est arrêté (au mieux : jamais d'erreur, `423`/échec du script
+seulement journalisés). L'espace et l'essai du **propriétaire** ne sont jamais touchés, même pour une
+ligne `<app>:<propriétaire>` écrite à la main.
+
+#### `POST /relais/stop` — corps `{"reason": "…"}` facultatif → `{"suspended", "workspaces_closed", "previews_stopped"}`
+```json
+{"suspended": {"by": "sacha", "at": "2026-12-05T22:10:00Z", "reason": "…"},
+ "workspaces_closed": ["relais"], "previews_stopped": ["relais"]}
+```
+Écrit le fichier de suspension **d'abord** (dès cet instant toute délégation est sans effet), puis ferme
+l'espace de **chaque délégué** — tout uid présent dans `.delegations` (lignes écrites) ou dans
+`LAB_RELAIS_UIDS`, sauf le superutilisateur ; quel que soit le projet ou le mode de cet espace — et
+arrête son essai. **Idempotent** : déjà suspendu ⇒ `200`, la suspension **d'origine** (non réécrite),
+listes vides si plus rien n'était ouvert. `reason` : chaîne de 200 caractères au plus (les caractères de
+contrôle deviennent des espaces) — sinon `400 invalid`, `field: "reason"`, rien n'est écrit ; absente ou
+`null` ⇒ `""`.
+
+#### `POST /relais/resume` — sans corps → `{"suspended": null}`
+Supprime le fichier de suspension ; idempotent. Rien n'est rouvert : les délégations reprennent effet.
+
+#### `GET /relais` → l'état du relais
+```json
+{"suspended": null,
+ "workspace": {"uid": "relais", "open": true, "app": "carto-lab"},
+ "orchestrator": {"version": 1, "mode": "actif", "…": "…"},
+ "state_age_s": 12}
+```
+- `workspace` : l'espace du **premier** uid de `LAB_RELAIS_UIDS` (`open` vaut `true` quel que soit son
+  mode ; `app` est `null` hors projet). `uid` vaut `null` si `LAB_RELAIS_UIDS` est vide.
+- `orchestrator` : `<LAB_STATE_DIR>/relais/etat.json` (I6), **relayé tel quel**, jamais interprété ;
+  `null` s'il est absent, illisible, n'est pas un objet JSON, ou dépasse 256 Kio.
+- `state_age_s` : âge de ce fichier en secondes (date de modification) ; `null` s'il est absent.
+
+#### `POST /relais/observe` — sans corps → `{"url", "app"}`
+```json
+{"url": "https://<DOMAIN>/ws/relais/?ticket=…", "app": "carto-lab"}
+```
+Ticket d'**observateur** (usage unique, 60 s) pour entrer dans l'espace du relais (premier uid de
+`LAB_RELAIS_UIDS`) avec la session du superutilisateur — rien d'autre n'est ouvert ni remis.
+`409 no_workspace` « Le relais n'a pas d'espace ouvert. » s'il n'a pas d'espace ouvert sur un projet.
+
+#### Configuration
+`LAB_RELAIS_UIDS` (environnement du moteur, `docker-compose.yml`) : CSV, défaut `relais`. Les uid mal
+formés, les doublons et `essai` sont ignorés ; l'ordre est gardé (le premier est « le » relais de
+`GET /relais` et `/relais/observe`).
+
 ---
 
 ## 4. Jobs (G1, G10)
@@ -1070,4 +1221,11 @@ Autre échec (runner injoignable…) : `{"ok": false, "step": "cloisonnement", "
   rôle `dev_<uid>` du propriétaire, schéma du projet. `tools/list` n'annonce à ce jeton **que ces quinze
   outils** ; un autre outil appelé quand même : `forbidden` ; tout autre projet : `not_found`. Il
   meurt à la fermeture de l'espace et au redémarrage du moteur.
+- (relais, I3) **Jeton d'espace d'un délégué** (`ws-<délégué>`) : `whoami`, `status`, `logs`,
+  `env_list`, `run_tests`, `job_status`, `preview_deploy`, `preview_status`, `preview_stop` **seulement**
+  (neuf outils, et `tools/list` n'annonce que ceux-là) ; tout autre outil : `403 forbidden` (même
+  `detail` que ci-dessus). La délégation est **revérifiée à chaque appel** : retirée ou suspendue ⇒
+  `401 unauthorized` « Jeton d'espace de travail inconnu ou révoqué (espace fermé ?). », même si le
+  conteneur n'est pas encore fermé.
+- (relais, I1) Jeton Keycloak `azp = lab-relais` : accepté ici comme à l'entrée web (§1).
 - Les outils rendent exactement les objets des routes correspondantes (§1).

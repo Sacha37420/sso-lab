@@ -49,6 +49,10 @@ services:
       LAB_WS_IDLE_MIN: "${LAB_WS_IDLE_MIN:-30}"
       LAB_PREVIEW_TTL_H: "${LAB_PREVIEW_TTL_H:-12}"
       LAB_PG_MAX: "${LAB_PG_MAX:-3}"
+      # Chantier « relais » (I1) : seuls comptes admis par le client Keycloak « lab-relais »
+      # (CSV ; le premier est « le » relais de GET /mcp/api/relais). Toujours des développeurs
+      # ordinaires, jamais le superutilisateur.
+      LAB_RELAIS_UIDS: "${LAB_RELAIS_UIDS:-relais}"
     networks:
       - sso-net            # Keycloak (clés du realm), oauth-hub, lab-runner, Caddy, passerelle
       - dev-net            # PostgreSQL (console SQL)

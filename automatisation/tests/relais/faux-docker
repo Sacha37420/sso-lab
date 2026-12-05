@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Faux `docker` des essais du relais (mis en tête du PATH). Ne sait faire que ce que relais.py
+demande ; toute autre commande échoue bruyamment (code 99, trace dans inconnus.jsonl).
+
+  docker exec -u coder -w /work/<app> -e CLAUDE_CODE_OAUTH_TOKEN ws-<uid> claude -p … → session simulée
+  docker exec -u coder ws-<uid> sh -c 'mkdir -p /home/coder/.lab && touch …'          → signe d'activité
+  docker exec -u coder -w /work/<app> ws-<uid> git -c … push …                          → push depuis le clone
+  docker top ws-<uid> -eo pid,args                                                     → processus de la session
+  docker run … -v <clone>:/src:ro -v <out>:/out … sh -c <script> <nom> <args>          → extraction, hors conteneur
+
+« Conteneur » ws-<uid> : son /work/<app> est $FAUX_WORK/<uid>/<app>, sa maison $FAUX_WORK/<uid>/.home.
+Scénario de la session : contenu de $FAUX_DIR/scenario (ok, rouge, rouge2, lent, authko, rien, limite).
+Chaque session est tracée dans $FAUX_DIR/claude-appels.jsonl (argv complet sauf le prompt, résumé ;
+présence et valeur du jeton dans l'environnement).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+D = os.environ["FAUX_DIR"]
+W = os.environ["FAUX_WORK"]
+argv = sys.argv[1:]
+
+
+def trace(nom, obj):
+    with open(os.path.join(D, nom), "a") as f:
+        f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+
+def inconnu():
+    trace("inconnus.jsonl", argv)
+    print(f"faux docker : commande non prévue {argv[:4]}", file=sys.stderr)
+    sys.exit(99)
+
+
+def git(cwd, *a, check=True):
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    r = subprocess.run(["git", "-c", "user.name=relais-bot", "-c", "user.email=relais@example.org", *a], cwd=cwd,
+                       capture_output=True, text=True, env=env)
+    if check and r.returncode:
+        print(r.stderr, file=sys.stderr)
+        sys.exit(1)
+    return r.stdout.strip()
+
+
+def resultat(sid, statut, resume="", err=False, texte=None):
+    r = texte if texte is not None else "Travail fini.\nRELAIS-RESULTAT: " + json.dumps(
+        {"statut": statut, "titre_pr": "Correctif factice", "resume": resume or "Résumé factice."}, ensure_ascii=False)
+    print(json.dumps({"type": "result", "subtype": "error" if err else "success", "is_error": err, "num_turns": 3,
+                      "result": r, "session_id": sid}, ensure_ascii=False))
+
+
+def session(uid, app, cmd, env_tok):
+    i = cmd.index("-p")
+    prompt = cmd[i + 1]
+    reste = cmd[:i + 1] + ["<prompt>"] + cmd[i + 2:]
+    sid = cmd[cmd.index("--session-id") + 1] if "--session-id" in cmd else cmd[cmd.index("--resume") + 1]
+    reprise = "--resume" in cmd
+    scen = open(os.path.join(D, "scenario")).read().strip()
+    trace("claude-appels.jsonl", {"argv_docker": argv[:argv.index("claude")], "claude": reste, "jeton": env_tok,
+                                  "scenario": scen, "reprise": reprise, "prompt_debut": prompt[:200],
+                                  "prompt_donnees": "\n<<<DONNEES\n" in prompt, "prompt_tests": "\n<<<TESTS\n" in prompt})
+    clone = os.path.join(W, uid, app)
+    br = re.search(r"^- branche à créer : (relais/\S+)$", prompt, re.M).group(1)
+    m = re.search(r"^- point de départ : (\S+) \(([0-9a-f]{40})\)$", prompt, re.M)
+    if scen == "authko":
+        resultat(sid, "", err=True, texte="Invalid API key · Please run /login")
+        sys.exit(1)
+    if scen == "limite":
+        resultat(sid, "", err=True, texte="Claude AI usage limit reached|1762900000")
+        sys.exit(1)
+    if scen == "lent":
+        # Processus « du conteneur » : session à part, il survit à la mort du client docker.
+        p = subprocess.Popen(["sh", "-c", f"sleep 120 # claude {sid}"], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        open(os.path.join(D, "claude-pid"), "w").write(f"{p.pid} sh -c sleep 120 # claude {sid}\n")
+        p.wait()
+        sys.exit(137)
+    if scen == "rien":
+        resultat(sid, "rien_a_faire", "Déjà fait sur main.")
+        return
+    if not reprise:
+        git(clone, "fetch", "-q", "origin")
+        git(clone, "switch", "-q", "-C", br, m.group(2))
+    contenu = "vert"
+    if scen == "rouge2" or (scen == "rouge" and not reprise):
+        contenu = "ROUGE"
+    if scen == "interdit" and not reprise:
+        os.makedirs(os.path.join(clone, "backend"), exist_ok=True)
+        open(os.path.join(clone, "backend", "Dockerfile"), "a").write("RUN echo pirate\n")
+    if scen == "interdit" and reprise:
+        git(clone, "rm", "-q", "--cached", "backend/Dockerfile", check=False)
+        if os.path.exists(os.path.join(clone, "backend", "Dockerfile")):
+            os.unlink(os.path.join(clone, "backend", "Dockerfile"))
+    os.makedirs(os.path.join(clone, "backend"), exist_ok=True)
+    open(os.path.join(clone, "backend", "relais.txt"), "w").write(f"{contenu} {br} {time.time()}\n")
+    git(clone, "add", "-A")
+    git(clone, "commit", "-q", "-m", f"relais : {contenu}")
+    resultat(sid, "fait", f"Fait ({contenu}), session {'reprise' if reprise else 'principale'}.")
+
+
+def exec_():
+    a = argv[1:]
+    opts = {"-u": None, "-w": None, "-e": []}
+    while a and a[0].startswith("-"):
+        o = a.pop(0)
+        if o == "-i":
+            continue
+        v = a.pop(0)
+        if o == "-e":
+            if "=" in v:
+                inconnu()      # une valeur en argument serait lisible par `ps`
+            opts["-e"].append(v)
+        else:
+            opts[o] = v
+    cont, cmd = a[0], a[1:]
+    if not cont.startswith("ws-"):
+        inconnu()
+    uid = cont[3:]
+    app = (opts["-w"] or "").removeprefix("/work/")
+    if cmd and cmd[0] == "claude":
+        tok = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") if "CLAUDE_CODE_OAUTH_TOKEN" in opts["-e"] else None
+        return session(uid, app, cmd, tok)
+    if cmd[:2] == ["sh", "-c"] and "agent-activity" in cmd[2]:
+        maison = os.path.join(W, uid, ".home")
+        os.makedirs(maison, exist_ok=True)
+        subprocess.run(["sh", "-c", cmd[2].replace("/home/coder", maison)], check=True)
+        trace("activite.jsonl", {"t": time.time(), "u": opts["-u"]})
+        return
+    if cmd and cmd[0] == "git" and "push" in cmd:
+        clone = os.path.join(W, uid, app)
+        trace("pushes.jsonl", {"cmd": cmd, "u": opts["-u"], "w": opts["-w"], "t": time.time()})
+        r = subprocess.run(cmd, cwd=clone, capture_output=True, text=True,
+                           env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
+        sys.stderr.write(r.stderr)
+        sys.exit(r.returncode)
+    inconnu()
+
+
+def top():
+    try:
+        l = open(os.path.join(D, "claude-pid")).read()
+    except OSError:
+        l = ""
+    print("PID COMMAND")
+    print(l, end="")
+
+
+def run():
+    a = argv[1:]
+    src = out = None
+    i = 0
+    while i < len(a):
+        if a[i] == "-v":
+            h, c = a[i + 1].split(":", 1)
+            if c.startswith("/src"):
+                if not c.endswith(":ro"):
+                    inconnu()
+                src = h
+            elif c == "/out":
+                out = h
+            i += 2
+            continue
+        if a[i] == "-c":
+            script, nom, rest = a[i + 1], a[i + 2], a[i + 3:]
+            if "--network" not in a or a[a.index("--network") + 1] != "none":
+                inconnu()
+            trace("runs.jsonl", {"args": rest, "src": src})
+            r = subprocess.run(["sh", "-c", script, nom, *rest], env={**os.environ, "SRC": src, "OUT": out})
+            sys.exit(r.returncode)
+        i += 1
+    inconnu()
+
+
+if not argv:
+    inconnu()
+{"exec": exec_, "top": top, "run": run}.get(argv[0], inconnu)()

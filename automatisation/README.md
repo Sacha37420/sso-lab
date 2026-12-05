@@ -123,3 +123,21 @@ locaux, faux lab ; vrais Docker, pare-feu (préfixe d'essai `lwtq`, retiré à l
 Réglages surchargeables (essais) : `AUTO_LAB_ROOT`, `AUTO_DIR_PROMPTS`, `AUTO_CALENDRIER`,
 `AUTO_IMAGE`, `AUTO_BRIDGE_PREFIX`, `AUTO_REMOTE_BASE`, `AUTO_GITHUB_API`, `AUTO_EMAIL_DIR`,
 `AUTO_CRONTAB_FILE`, `AUTO_FIN`, `AUTO_FIN_RATTRAPAGE`, `AUTO_MODEL`… (en tête de `lib/commun.sh`).
+
+## Relais (journée, compte `relais` délégué)
+
+`automatisation/relais/` traite de jour, un élément à la fois, ce que les nuits laissent :
+PR de nuit `auto/…`, issues « Ⓟ » étiquetées `décidé` avec la réponse du propriétaire,
+constats « Proposé » de coût S. L'agent travaille dans `ws-relais` (espace ouvert par le moteur
+au nom du délégué) ; le chef d'orchestre (`relais.py`) vérifie hors conteneur (réseau coupé),
+teste comme les nuits, pousse le commit testé et ouvre la PR (`<!-- relais:<id> -->`). Il ne
+déploie rien ; il suit le déploiement fait par le moteur et ouvre un ticket s'il échoue.
+Contrat : `chantiers/relais/CONTRAT.md` (non versionné).
+
+- État : `bash automatisation/relais/relais.sh etat` (I6 : `.lab-state/relais/etat.json`).
+- Suspendre : créer `.lab-state/relais/suspendu` (lab-admin le fait) — session tuée en < 10 s.
+- Bilan : `bash automatisation/relais/relais.sh verifier`.
+- Réglages : `automatisation/relais/relais.conf` (plage, sessions/jour, durées…).
+- Pause automatique tant qu'une session Claude du propriétaire est active (transcript de moins
+  de 10 min sous `~/.claude/projects` ou l'espace du superutilisateur).
+- Essais sans rien de réel : `bash automatisation/tests/relais/run.sh`.

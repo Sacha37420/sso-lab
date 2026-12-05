@@ -16,7 +16,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from .auth import Caller
 from .config import Config
-from .engine import WS_OPS, Engine
+from .engine import WS_DELEGATE_OPS, WS_OPS, Engine
 from .errors import LabError
 
 # Outil MCP → opération du moteur. Sert à n'ANNONCER à un jeton d'espace que ce qu'il peut appeler.
@@ -41,7 +41,8 @@ class LabMCP(FastMCP):
         except Exception:
             caller = None
         if isinstance(caller, Caller) and caller.scope_app is not None:
-            tools = [t for t in tools if TOOL_OPS.get(t.name) in WS_OPS]
+            allowed = WS_DELEGATE_OPS if caller.delegated else WS_OPS     # (relais, I3) jeton d'espace d'un délégué
+            tools = [t for t in tools if TOOL_OPS.get(t.name) in allowed]
         return tools
 
 

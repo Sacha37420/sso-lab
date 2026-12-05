@@ -11,7 +11,9 @@
 #
 #   Adresse : https://<DOMAIN>/dev-<uid>/   et   https://<DOMAIN>/dev-<uid>-api/
 #   Projet Compose, client Keycloak, préfixe des conteneurs : dev-<uid>
-#   Schéma : <slug de l'app>__essai, dans la base de l'app
+#   Schéma : <slug de l'app>__essai, dans la base de l'app — ou, pour un DÉLÉGUÉ
+#            (chantier « relais », I5), <slug>__<uid du délégué>, même base
+#            (celle du propriétaire), même propriétaire de schéma (dev_<propriétaire>)
 #   État   : <LAB_STATE_DIR>/preview/<uid>/  (state.json, builds/<id>/)
 #
 # Codes : 0 réussi · 1 échec ou refus · 2 usage (dont : `up`/`down` lancés sans
@@ -271,8 +273,14 @@ APP_DIR="$(registry_app_dir "$APP")" || fail arguments "nom d'app invalide"
 [[ -d "$APP_DIR" && ! -L "$APP_DIR" && -f "$APP_DIR/docker-compose.yml" ]] \
   || fail arguments "projet inconnu : « $APP »"
 OWNER="$(registry_app_owner "$APP")"
-[[ "$OWNER" == "$DEV_UID" ]] \
-  || fail arguments "« $APP » n'appartient pas à « $DEV_UID » — l'essai d'un projet se construit à l'adresse de son propriétaire"
+# (relais, I5) Le propriétaire construit à son adresse, schéma <slug>__essai ; un délégué (non suspendu)
+# à la sienne, schéma <slug>__<délégué> — le schéma d'essai du propriétaire n'est jamais touché.
+SCHEMA_SUFFIX="essai"
+if [[ "$OWNER" != "$DEV_UID" ]]; then
+  registry_is_delegate "$APP" "$DEV_UID" \
+    || fail arguments "« $APP » n'appartient pas à « $DEV_UID » (ni ne lui est délégué) — l'essai d'un projet se construit à l'adresse de son propriétaire ou d'un délégué"
+  SCHEMA_SUFFIX="$DEV_UID"
+fi
 IS_SU=0; registry_is_superuser "$OWNER" && IS_SU=1
 
 DOMAIN_VAL="$(registry_root_env DOMAIN)"
@@ -387,7 +395,7 @@ note "services : $(jq -r '.services | join(", ")' "$TMP/rewrite.json") ; fichier
 ENV_ERR=""
 if [[ ! -f "$APP_DIR/.env" || -L "$APP_DIR/.env" ]]; then
   ENV_ERR="le projet n'a pas de .env de service (jamais déployé ?)"
-elif ! LABP_NAME="$NAME" LABP_SLUG="$SLUG" LABP_DOMAIN="$DOMAIN_VAL" LABP_OWNER="$OWNER" LABP_SUPERUSER="$IS_SU" \
+elif ! LABP_NAME="$NAME" LABP_SLUG="$SLUG" LABP_DOMAIN="$DOMAIN_VAL" LABP_OWNER="$OWNER" LABP_SUPERUSER="$IS_SU" LABP_SCHEMA_SUFFIX="$SCHEMA_SUFFIX" \
        LABP_GROUPS="$GROUPS_CSV" LABP_REALM="ssolab" LABP_SERVER_URL_LAN="$(_kv "$ROOT/bbox.env" SERVER_URL_LAN)" \
        LABP_SERVER_URL_WAN="$(_kv "$ROOT/bbox.env" SERVER_URL_WAN)" LABP_PORT_KEYCLOAK="$(_kv "$ROOT/sso-lab/.env" PORT_KEYCLOAK)" \
        "${PY[@]}" env "$APP_DIR/.env" "$TMP/env" "$TMP/env.json" > "$TMP/env.reasons" 2>&1; then

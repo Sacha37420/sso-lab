@@ -7,13 +7,22 @@ redémarrage du conteneur.
 
 Toute règle ci-dessous existe dans registry.sh ; si l'une des deux
 implémentations bouge, l'autre doit suivre (les scripts font foi).
+
+(chantier « relais », I2) Quatrième fichier, `.delegations` (`<app>:<uid>`), et le fichier de
+suspension `<LAB_STATE_DIR>/relais/suspendu`, relus eux aussi à chaque appel. Le moteur est le SEUL
+à écrire `.delegations` (Engine, écriture atomique) ; il ne fait ici que le lire.
 """
 from __future__ import annotations
 
+import datetime
+import json
 import os
 import re
 
 UID_RE = re.compile(r"^[a-z][a-z0-9]{1,30}$")
+RESERVED_DELEGATE = "essai"     # suffixe du schéma d'essai du propriétaire (`<slug>__essai`)
+SUSPEND_MAX = 64 * 1024
+
 # Nom utilisable comme dossier de $ROOT (registry_valid_app) : ne peut pas
 # sortir de la racine (« .. », « / »).
 APP_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
@@ -207,3 +216,68 @@ class Registry:
         except FileNotFoundError:
             pass
         return ""
+
+    # ── délégations (chantier « relais », I2) ───────────────────────────────
+    def delegation_lines(self) -> list[tuple[str, str]]:
+        """Lignes `<app>:<uid>` de `.delegations` telles qu'écrites (formes valides seulement,
+        sans doublon, dans l'ordre du fichier) — SANS les règles du délégué ni la suspension.
+        Sert à l'écriture et à la liste d'administration ; aucun droit ne se décide ici."""
+        out: list[tuple[str, str]] = []
+        for line in self._lines(".delegations"):
+            parts = line.strip().split(":")
+            if len(parts) == 2 and valid_app(parts[0]) and valid_uid(parts[1]) and (parts[0], parts[1]) not in out:
+                out.append((parts[0], parts[1]))
+        return out
+
+    def suspension_path(self) -> str:
+        return os.path.join(self.state_dir(), "relais", "suspendu")
+
+    def suspended(self) -> dict | None:
+        """Le fichier de suspension, ou None s'il n'existe pas. C'est son EXISTENCE qui suspend :
+        un fichier illisible ou mal formé suspend aussi (champs remplis au mieux : `by` vide,
+        `at` = sa date de modification, `reason` vide)."""
+        path = self.suspension_path()
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return {"by": "", "at": "", "reason": ""}
+        data: object = None
+        try:
+            if st.st_size <= SUSPEND_MAX:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            data = {}
+        at = data.get("at")
+        if not isinstance(at, str) or not at:
+            at = datetime.datetime.fromtimestamp(st.st_mtime, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        by, reason = data.get("by"), data.get("reason")
+        return {"by": by if isinstance(by, str) else "", "at": at[:64],
+                "reason": reason[:200] if isinstance(reason, str) else ""}
+
+    def _delegate_ok(self, app: str, uid: str) -> bool:
+        """Les règles du DÉLÉGUÉ (contrat relais, conventions communes) : inscrit, différent du
+        propriétaire, non superutilisateur, uid ≠ « essai », app de `deploiement/`."""
+        return (valid_uid(uid) and uid != RESERVED_DELEGATE and self.in_deploiement(app)
+                and uid != self.app_owner(app) and not self.is_superuser(uid) and self.is_dev(uid))
+
+    def delegates(self, app: str) -> set[str]:
+        """Délégués EFFECTIFS d'une app : vide pendant une suspension (comme si `.delegations`
+        était vide), et seulement les lignes qui respectent les règles du délégué."""
+        if not valid_app(app) or self.suspended() is not None:
+            return set()
+        return {uid for a, uid in self.delegation_lines() if a == app and self._delegate_ok(app, uid)}
+
+    def is_delegate(self, app: str, uid: str) -> bool:
+        return bool(uid) and uid in self.delegates(app)
+
+    def delegated_to(self, uid: str) -> list[str]:
+        """Apps existantes déléguées (effectivement) à `uid`."""
+        if not valid_uid(uid) or self.suspended() is not None:
+            return []
+        return sorted({a for a, u in self.delegation_lines()
+                       if u == uid and self.app_exists(a) and self._delegate_ok(a, uid)})

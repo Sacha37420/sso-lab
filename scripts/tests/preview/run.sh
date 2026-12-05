@@ -489,10 +489,63 @@ O="$("${RUNENV[@]}" bash "$R/scripts/app-remove.sh" mon-app --yes 2>&1)"
 check "retrait du projet que montre l'essai : essai démonté (état et dossiers retirés)" '[[ ! -e "$STATE/preview/$U/state.json" && ! -e "$STATE/preview/$U/builds/ancien" ]] && grep -q "adresse d.essai dev-$U montre" <<< "$O"' "$(tail -5 <<< "$O")"
 check "   … et le retrait va au bout (dossier et registre)" '[[ ! -d "$R/deploiement/mon-app" ]] && ! grep -qs "^mon-app:" "$R/.owners"' "$(tail -5 <<< "$O")"
 
+section "11. Délégué (chantier « relais », I4/I5) : registry.sh, work-clone.sh, app-preview.sh"
+# Racine jetable : délégué fictif « zzdeleg », projet fictif « deleg-app » de $U. Aucune base, aucun build.
+D="zzdeleg"; reset_state; rm -f "$STATE/relais/suspendu"
+printf '%s\n%s\nzzautre\n' "$U" "$D" > "$R/.devs"
+touch "$R/.owners"; mkapp deleg-app deleg-app developers
+rm -rf "$WORKS/$D"; mkdir -p "$WORKS/$D"; cp -a "$WORKS/$U/deleg-app" "$WORKS/$D/deleg-app"
+rg_() { ( source "$R/scripts/lib/registry.sh"; "$@" ); }
+: > "$R/.delegations"
+check "sans ligne .delegations : aucun délégué" '[[ -z "$(rg_ registry_app_delegates deleg-app)" ]] && ! rg_ registry_is_delegate deleg-app "$D"'
+pv up "$D" deleg-app
+check "app-preview.sh up <non délégué> : refus à l'étape arguments, rien construit" '[[ $RC -eq 1 && "$(step)" == "arguments" ]] && grep -q "ni ne lui est délégué" <<< "$RES" && [[ ! -d "$STATE/preview/$D/builds" || -z "$(ls -A "$STATE/preview/$D/builds")" ]]' "$RES"
+printf '# commentaire\ndeleg-app:%s\n  deleg-app:zzautre  \ndeleg-app:%s\ndeleg-app:zzsuper\ndeleg-app:essai\ndeleg-app:inconnu\nautre:%s\nmauvaise ligne\n' "$D" "$U" "$D" > "$R/.delegations"
+check "registry_app_delegates : inscrits seulement, ni propriétaire, ni superutilisateur, ni « essai », ni inconnu" '[[ "$(rg_ registry_app_delegates deleg-app | tr "\n" " ")" == "zzautre $D " ]]' "$(rg_ registry_app_delegates deleg-app | tr '\n' ' ')"
+check "registry_is_delegate : 0 pour le délégué, 1 pour le propriétaire et le superutilisateur" 'rg_ registry_is_delegate deleg-app "$D" && ! rg_ registry_is_delegate deleg-app "$U" && ! rg_ registry_is_delegate deleg-app zzsuper'
+mkdir -p "$R/hors-deploiement"; echo "hors-deploiement:9:9" >> "$R/.ports"; echo "hors-deploiement:$D" >> "$R/.delegations"
+check "une app hors deploiement/ ne se délègue pas" '! rg_ registry_is_delegate hors-deploiement "$D"'
+pv up "$D" deleg-app
+B="$(ls -d "$STATE/preview/$D/builds"/*/ 2>/dev/null | tail -1 | sed 's|/$||')"
+check "délégué : accepté, arrêt voulu à l'étape schema" '[[ $RC -eq 1 && "$(step)" == "schema" ]]' "rc=$RC $RES"
+check "   … schéma <slug>__<délégué> dans la base du PROPRIÉTAIRE, client dev-<délégué>" 'grep -qx "DB_SCHEMA=deleg_app__$D" "$B/.env" && grep -qx "DB_NAME=dev_$U" "$B/.env" && grep -qx "KEYCLOAK_CLIENT_ID=dev-$D" "$B/.env"' "$(grep -E "^(DB_|KEYCLOAK_CLIENT)" "$B/.env" 2>/dev/null | grep -v PASSWORD)"
+check "   … le schéma d'essai du propriétaire n'est pas visé" '! grep -q "__essai" "$B/.env" && grep -q "schema — deleg_app__$D dans dev_$U" <<< "$OUT"'
+check "   … copie du dossier de travail du DÉLÉGUÉ, adresse /dev-<délégué>" '[[ "$(jq -r ".name" "$B/.lab-essai.compose.json")" == "dev-$D" ]]'
+mkdir -p "$STATE/relais"; echo '{"by":"zzsuper"}' > "$STATE/relais/suspendu"
+check "suspension : plus aucun délégué (registry.sh)" '[[ -z "$(rg_ registry_app_delegates deleg-app)" ]] && rg_ registry_relais_suspended'
+pv up "$D" deleg-app
+check "suspension : app-preview.sh up <délégué> refusé (arguments)" '[[ $RC -eq 1 && "$(step)" == "arguments" ]]' "$RES"
+echo "pas du json" > "$STATE/relais/suspendu"
+check "un fichier de suspension illisible suspend aussi" '[[ -z "$(rg_ registry_app_delegates deleg-app)" ]]'
+pv up "$U" deleg-app
+check "suspension : le PROPRIÉTAIRE construit toujours (arrêt voulu à schema, schéma __essai)" '[[ "$(step)" == "schema" ]] && grep -q "schema — deleg_app__essai" <<< "$OUT"' "$RES"
+rm -f "$STATE/relais/suspendu"
+# work-clone.sh : origine locale (LAB_GIT_ALLOW_FILE=1, réservé aux essais), aucun réseau.
+ORIG="$T/origine-deleg.git"; rm -rf "$ORIG" "$T/o"
+git init -q --bare -b main "$ORIG"; git init -q -b main "$T/o"
+( cd "$T/o" && echo v1 > f && git add f && git -c user.name=t -c user.email=t@t commit -q -m v1 && git push -q "$ORIG" main ) > /dev/null 2>&1
+rm -rf "$R/deploiement/deleg-app/.git"; git -C "$R/deploiement/deleg-app" init -q -b main
+git -C "$R/deploiement/deleg-app" remote add origin "file://$ORIG"
+cp "$REAL/scripts/work-clone.sh" "$R/scripts/"
+wc_() { "${RUNENV[@]}" LAB_GIT_ALLOW_FILE=1 bash "$R/scripts/work-clone.sh" "$@" 2>&1; }
+rm -rf "$WORKS/$D/deleg-app" "$WORKS/zzautre"
+O="$(wc_ "$D" deleg-app)"; C=$?
+check "work-clone.sh <délégué> : clone créé dans SON dossier" '[[ $C -eq 0 && "$(tail -1 <<< "$O")" == "$WORKS/$D/deleg-app" && -f "$WORKS/$D/deleg-app/f" ]]' "$O"
+sed -i "/^deleg-app:$D\$/d" "$R/.delegations"; rm -rf "$WORKS/$D/deleg-app"
+O="$(wc_ "$D" deleg-app)"; C=$?
+check "work-clone.sh <ex-délégué> : refus, rien créé" '[[ $C -ne 0 && ! -e "$WORKS/$D/deleg-app" ]] && grep -q "ni ne lui est délégué" <<< "$O"' "$O"
+mkdir -p "$STATE/relais"; echo '{}' > "$STATE/relais/suspendu"
+O="$(wc_ zzautre deleg-app)"; C=$?
+check "work-clone.sh <délégué> pendant une suspension : refus" '[[ $C -ne 0 && ! -e "$WORKS/zzautre/deleg-app" ]]' "$O"
+rm -f "$STATE/relais/suspendu"
+O="$(wc_ zzautre deleg-app)"; C=$?
+check "   … et accepté une fois la suspension levée" '[[ $C -eq 0 && -d "$WORKS/zzautre/deleg-app/.git" ]]' "$O"
+rm -f "$R/.delegations"; printf '%s\n' "$U" > "$R/.devs"
+
 section "10. Divers"
 check "redact : masque les valeurs secrètes d'un .env, garde le reste" '[[ "$(printf "mdp=SENTINELLE_MDP_BASE_0123456789 base=dev_x\n" | python3 -B "$REAL/scripts/lib/preview.py" redact <(printf "DB_PASSWORD=SENTINELLE_MDP_BASE_0123456789\nKEYCLOAK_URL=https://exemple.test/auth\n"))" == "mdp=(masqué) base=dev_x" ]]'
 check "create-app-client.sh documente --exact-groups" 'grep -q -- "--exact-groups" <(bash "$REAL/scripts/create-app-client.sh" --help 2>&1)'
-for f in app-preview.sh check-app-name.sh app-remove.sh validate-app.sh create-app-client.sh; do
+for f in app-preview.sh check-app-name.sh app-remove.sh validate-app.sh create-app-client.sh work-clone.sh lib/registry.sh; do
   check "bash -n scripts/$f" 'bash -n "$REAL/scripts/$f"'
 done
 check "aucun conteneur, volume ni image $N laissé par ces essais" '[[ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$N" 2>/dev/null)$(docker image ls -q --filter "reference=$N-*" 2>/dev/null)" ]]'

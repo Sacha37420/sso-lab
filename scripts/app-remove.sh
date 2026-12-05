@@ -20,7 +20,7 @@
 #   3. le schéma PostgreSQL de l'app — UNIQUEMENT s'il vit dans la base de son
 #      propriétaire (dev_<uid>/gis_<uid>) ; un schéma de devdb/gisdb n'est jamais
 #      supprimé par ce script (il affiche la commande) ;
-#      et le schéma d'essai <slug>__essai, cherché par son nom dans les seules
+#      et les schémas d'essai <slug>__essai / <slug>__<délégué>, cherchés dans les seules
 #      bases du propriétaire ; l'essai du propriétaire (adresse dev-<uid>) est
 #      démonté d'abord s'il montre cette app (étape 1) ;
 #   4. dans le dépôt parent : lien de sous-module (index), section .gitmodules,
@@ -102,6 +102,20 @@ if [[ -s "$_PV_STATE" && "$(jq -r '.app // empty' "$_PV_STATE" 2>/dev/null || tr
   log "    l'adresse d'essai dev-${OWNER} montre '$APP' : démontage"
   bash "$SCRIPT_DIR/app-preview.sh" down "$OWNER" 2>&1 | grep -v '^RESULTAT=' | sed 's/^/    /' >&2 \
     || log "    ⚠ l'essai dev-${OWNER} n'a pas pu être démonté — à faire : bash scripts/lab-lock.sh bash scripts/app-preview.sh down ${OWNER}"
+fi
+# Essais des délégués (chantier « relais », I5) : même règle, pour chaque délégué
+# dont l'essai montre cette app. `.delegations` est lu BRUT : registry_app_delegates
+# rend une liste vide pendant une suspension, et le nettoyage doit tout voir.
+if [[ -f "$ROOT/.delegations" ]]; then
+  for _d in $(awk -F: -v a="$APP" '{gsub(/[ \t\r]/,"")} $1==a && $2 ~ /^[a-z][a-z0-9]{1,30}$/ {print $2}' "$ROOT/.delegations" | sort -u); do
+    [[ "$_d" == "$OWNER" ]] && continue
+    _PVD="$(registry_state_dir)/preview/${_d}/state.json"
+    if [[ -s "$_PVD" && "$(jq -r '.app // empty' "$_PVD" 2>/dev/null || true)" == "$APP" ]]; then
+      log "    l'adresse d'essai dev-${_d} (délégué) montre '$APP' : démontage"
+      bash "$SCRIPT_DIR/app-preview.sh" down "$_d" 2>&1 | grep -v '^RESULTAT=' | sed 's/^/    /' >&2 \
+        || log "    ⚠ l'essai dev-${_d} n'a pas pu être démonté — à faire : bash scripts/lab-lock.sh bash scripts/app-preview.sh down ${_d}"
+    fi
+  done
 fi
 
 # ── 2. Keycloak ───────────────────────────────────────────────────────────────
@@ -198,21 +212,25 @@ else
   log "    (pas de .env — schéma cherché par son nom dans les bases de « ${OWNER} »)"
 fi
 
-# Schéma d'essai de l'app (<slug>__essai — chantier « essai-dev », I1). Son nom
-# se déduit de celui de l'app, jamais du .env ; il n'est cherché que dans les
-# bases du propriétaire, comme ci-dessus — jamais dans devdb/gisdb ni `lab`.
-_essai="${APP//-/_}__essai"
+# Schémas d'essai de l'app : <slug>__essai (propriétaire, chantier « essai-dev ») et
+# <slug>__<délégué> (chantier « relais », I5). Noms déduits de celui de l'app, jamais
+# du .env ; cherchés dans les seules bases du propriétaire — jamais devdb/gisdb ni
+# `lab`. Préfixe exact (left(...)), pas LIKE : le `_` d'un slug serait un joker ; un
+# slug ne contient jamais `__`, donc aucun schéma d'une autre app ne peut correspondre.
+_slug="${APP//-/_}"
 for _pair in "dev-postgres:dev_${OWNER}:$(_infra_val POSTGRES_USER):devuser" "dev-postgis:gis_${OWNER}:$(_infra_val POSTGIS_USER):gisuser"; do
   IFS=: read -r _container _db _admin _admin_default <<< "$_pair"
   _admin="${_admin:-$_admin_default}"
   [[ "$(docker exec "$_container" psql -X -U "$_admin" -d postgres -tAc \
         "SELECT 1 FROM pg_database WHERE datname = '${_db}'" < /dev/null 2>/dev/null || true)" == "1" ]] || continue
-  [[ "$(docker exec "$_container" psql -X -U "$_admin" -d "$_db" -tAc \
-        "SELECT 1 FROM pg_namespace WHERE nspname = '${_essai}'" < /dev/null 2>/dev/null || true)" == "1" ]] || continue
-  docker exec "$_container" psql -X -U "$_admin" -d "$_db" -v ON_ERROR_STOP=1 -q \
-    -c "DROP SCHEMA IF EXISTS \"${_essai}\" CASCADE;" < /dev/null > /dev/null 2>&1 \
-    && log "    schéma d'essai ${_essai} supprimé de ${_db} (${_container})" \
-    || log "    ⚠ suppression du schéma d'essai ${_essai} dans ${_db} impossible"
+  while IFS= read -r _sch; do
+    [[ "$_sch" =~ ^${_slug}__(essai|[a-z][a-z0-9]{1,30})$ ]] || continue
+    docker exec "$_container" psql -X -U "$_admin" -d "$_db" -v ON_ERROR_STOP=1 -q \
+      -c "DROP SCHEMA IF EXISTS \"${_sch}\" CASCADE;" < /dev/null > /dev/null 2>&1 \
+      && log "    schéma d'essai ${_sch} supprimé de ${_db} (${_container})" \
+      || log "    ⚠ suppression du schéma d'essai ${_sch} dans ${_db} impossible"
+  done < <(docker exec "$_container" psql -X -U "$_admin" -d "$_db" -tAc \
+        "SELECT nspname FROM pg_namespace WHERE left(nspname, ${#_slug} + 2) = '${_slug}__'" < /dev/null 2>/dev/null || true)
 done
 
 # ── 4. Dépôt parent ───────────────────────────────────────────────────────────
@@ -268,7 +286,16 @@ fi
 # EN DERNIER : la ligne .owners est ce qui autorise ce script à agir sur l'app
 # (garde-fou). Retirée plus tôt, un échec à une étape suivante laisserait un
 # reste que seule l'option --superuser-app permettrait de reprendre.
-log "▶ 6/6 registre (.ports, .owners)"
+log "▶ 6/6 registre (.delegations, .ports, .owners)"
+# Délégations de l'app (chantier « relais », I2) : sans cela, une app recréée plus tard
+# sous le même nom hériterait des délégués. Réécriture atomique (même dossier) : le
+# moteur relit .delegations à chaque appel et ne doit jamais voir un fichier à moitié écrit.
+if [[ -f "$ROOT/.delegations" ]] && awk -F: -v a="$APP" '{gsub(/[ \t\r]/,"")} $1==a {f=1} END {exit !f}' "$ROOT/.delegations"; then
+  _tmp="$(mktemp "$ROOT/.delegations.XXXXXX")"
+  awk -F: -v a="$APP" '{l=$0; gsub(/[ \t\r]/,"",l); split(l,p,":")} p[1]!=a' "$ROOT/.delegations" > "$_tmp" \
+    && chmod 0644 "$_tmp" && mv -f "$_tmp" "$ROOT/.delegations" \
+    && log "    lignes retirées de .delegations" || { rm -f "$_tmp"; log "    ⚠ .delegations non réécrit"; }
+fi
 for _f in "$ROOT/.ports" "$ROOT/.owners"; do
   [[ -f "$_f" ]] || continue
   if grep -q "^${APP}:" "$_f"; then

@@ -13,11 +13,18 @@ le projet doit exister ET appartenir à l'appelant, sauf pour le superutilisateu
 « Inconnu » et « à un autre » donnent la même erreur (`not_found`) : on ne peut
 pas énumérer les projets des autres. Un jeton d'espace de travail vaut son dev,
 limité au projet ouvert et aux opérations de `WS_OPS`.
+
+(chantier « relais », I2–I5) Un DÉLÉGUÉ (`.delegations`, registry.delegates) agit aussi sur les
+projets qui lui sont délégués, mais seulement par les opérations de `DELEGATE_OPS` (`WS_DELEGATE_OPS`
+pour le jeton de son espace) ; toute autre opération y rend le même `not_found` qu'un projet
+inconnu. Il travaille dans SON espace (`ws-<délégué>`), SON clone et à SON adresse d'essai — celui
+du propriétaire n'est jamais touché.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import dataclasses
 import datetime
 import hashlib
@@ -36,7 +43,7 @@ import anyio
 import httpx
 
 from . import preview, procs, seed as seed_rules, smtp, sqlconsole
-from .auth import Authenticator, Caller
+from .auth import RELAIS_CLIENT_ID, Authenticator, Caller
 from .config import Config
 from .errors import LabError
 from .github import Github, GithubError, parse_repo_url
@@ -74,6 +81,18 @@ MODULES_JOB_TIMEOUT = 6 * 3600     # plusieurs déploiements à la suite ; un se
 WS_OPS = frozenset({"me", "project", "logs", "env_list", "env_get", "env_set", "env_unset", "deploy", "run_tests",
                     "job", "sql", "smtp_status", "preview_deploy", "preview_status", "preview_stop"})
 
+# (relais, I3) Ce qu'un DÉLÉGUÉ peut faire sur un projet qui lui est délégué — par son jeton Keycloak
+# (entrée web ou MCP) ; et par le jeton de SON espace. Toute autre opération : `not_found` (projet
+# indistinct d'un projet inconnu) ou, pour le jeton d'espace, `forbidden` (comme aujourd'hui).
+DELEGATE_OPS = frozenset({"project", "logs", "env_list", "run_tests", "job", "commits", "preview_deploy",
+                          "preview_status", "preview_stop", "workspace_open", "workspace_close", "open_ticket"})
+WS_DELEGATE_OPS = frozenset({"me", "project", "logs", "env_list", "run_tests", "job", "preview_deploy",
+                             "preview_status", "preview_stop"})
+SUPERUSER_ONLY = "Réservé au superutilisateur."
+RELAIS_REASON_MAX = 200
+STATE_MAX = 256 * 1024
+_OP: contextvars.ContextVar[str] = contextvars.ContextVar("lab_mcp_op", default="")
+
 # Écart avec GitHub (I5 v8) : cache en mémoire, rafraîchi en arrière-plan.
 REMOTE_MAX_AGE = 300      # au plus un rafraîchissement automatique toutes les 5 minutes par projet
 REMOTE_MIN_FORCED = 20    # plancher entre deux rafraîchissements DEMANDÉS (?refresh=1, déploiement, webhook)
@@ -110,6 +129,8 @@ class Engine:
         self._preview_lock: asyncio.Lock | None = None    # un `up` ou un `down` lancé par le moteur à la fois
         self._preview_task: asyncio.Task | None = None    # veille du terme
         self._preview_err: dict[str, str] = {}            # uid → dernière erreur de veille déjà journalisée
+        self._preview_targets: dict[str, str] = {}        # job_id → adresse visée (propriétaire ou délégué)
+        self._delegations_lock: asyncio.Lock | None = None   # une écriture de .delegations à la fois
 
         def job_done(job: Job) -> None:
             audit(job.owner, f"job:{job.kind}", job.app, "ok" if job.state == "succeeded" else "error",
@@ -151,8 +172,9 @@ class Engine:
     # ═════════════════════════════════════════════════════════════════════════
     async def call(self, op: str, c: Caller, **kw: Any) -> Any:
         app = str(kw.get("app") or kw.get("name") or "")[:64]
+        _OP.set(op)
         try:
-            if c.scope_app is not None and op not in WS_OPS:
+            if c.scope_app is not None and op not in (WS_DELEGATE_OPS if c.delegated else WS_OPS):
                 raise LabError("forbidden",
                                "Un jeton d'espace de travail ne permet que d'agir sur le projet ouvert "
                                "(état, journaux, variables, base, déploiement, tests, adresse d'essai).")
@@ -200,11 +222,24 @@ class Engine:
     def _app(self, c: Caller, app: Any) -> str:
         self._dev(c)
         ok = (valid_app(app) and self.registry.app_exists(app)
-              and (c.is_superuser or self.registry.app_owner(app) == c.uid)
+              and (c.is_superuser or self.registry.app_owner(app) == c.uid
+                   # (relais, I3) délégué : seulement les opérations de DELEGATE_OPS, relu à chaque appel
+                   or (_OP.get() in DELEGATE_OPS and self.registry.is_delegate(app, c.uid or "")))
               and (c.scope_app is None or c.scope_app == app))
         if not ok:
             raise LabError("not_found", f"Le projet « {str(app)[:64]} » est inconnu ou ne vous appartient pas.")
         return app
+
+    def _worker(self, c: Caller, app: str) -> str:
+        """(relais, I4/I5) uid dont l'ESPACE, le CLONE et l'ADRESSE D'ESSAI servent à cet appelant sur
+        ce projet (déjà admis par `_app`) : le propriétaire pour lui-même et pour le superutilisateur
+        (comportement d'avant), le délégué pour lui-même — jamais l'un pour l'autre."""
+        owner = self.registry.app_owner(app)
+        if c.is_superuser or c.uid == owner:
+            return owner
+        if c.uid and self.registry.is_delegate(app, c.uid):
+            return c.uid
+        raise LabError("not_found", f"Le projet « {str(app)[:64]} » est inconnu ou ne vous appartient pas.")
 
     def _as(self, c: Caller, as_uid: str | None) -> str:
         """`?as=<uid>` — réservé au superutilisateur."""
@@ -756,7 +791,9 @@ class Engine:
     # ═════════════════════════════════════════════════════════════════════════
     # Projets
     # ═════════════════════════════════════════════════════════════════════════
-    def _item(self, app: str, status: dict) -> dict:
+    def _item(self, app: str, status: dict, viewer: str | None = None, superuser: bool = False) -> dict:
+        """`viewer` : celui pour qui l'élément est rendu (champ `access`, relais I3, et l'espace qu'il
+        ouvrirait — `ws-<délégué>` pour un délégué, sinon celui du propriétaire)."""
         owner = self.registry.app_owner(app)
         back, front = self.registry.ports().get(app, ("", ""))
         services = status.get("services") or []
@@ -770,11 +807,17 @@ class Engine:
             state = "partial"
         else:
             state = "stopped" if (services or deployed) else "never_deployed"
-        ws = self.ws.get(owner)
+        if viewer == owner:
+            access = "owner"
+        elif superuser:
+            access = "superuser"
+        else:
+            access = "delegate"
+        ws = self.ws.get(viewer if access == "delegate" and viewer else owner)
         origin = self.cfg.public_origin
         front_path, api_path = self.registry.caddy_paths(app)
         item = {
-            "name": app, "owner": owner,
+            "name": app, "owner": owner, "access": access,
             # (v10) Nature du projet : c'est son EMPLACEMENT réel qui décide, pas une liste de noms —
             # une application vit dans deploiement/, un outil du lab à la racine du dépôt.
             "kind": "application" if self.registry.in_deploiement(app) else "outil",
@@ -876,18 +919,20 @@ class Engine:
 
     async def op_projects(self, c: Caller, as_uid: str | None = None, refresh: bool = False) -> dict:
         uid = self._as(c, as_uid)
-        if c.is_superuser and not as_uid:
+        superuser = c.is_superuser and not as_uid
+        if superuser:
             names = self.registry.all_apps()
         else:
-            names = self.registry.apps_of(uid)
+            # (relais, I3) ses projets, et ceux qui lui sont délégués (effectivement : hors suspension)
+            names = sorted(set(self.registry.apps_of(uid)) | set(self.registry.delegated_to(uid)))
         gate = asyncio.Semaphore(4)
 
         async def one(app: str) -> dict:
             async with gate:
                 try:
-                    return self._item(app, await self._status(app))
+                    return self._item(app, await self._status(app), uid, superuser)
                 except LabError:
-                    item = self._item(app, {})
+                    item = self._item(app, {}, uid, superuser)
                     item["state"] = "unknown"
                     return item
 
@@ -901,7 +946,7 @@ class Engine:
     async def op_project(self, c: Caller, app: str, refresh: bool = False) -> dict:
         self._app(c, app)
         status = await self._status(app)
-        item = self._item(app, status)
+        item = self._item(app, status, c.uid, c.is_superuser)
         self._remote_refresh(app, force=bool(refresh))
         where = sqlconsole.target(self.cfg, self.registry, app)
         auto = self._auto_read(app)
@@ -930,6 +975,8 @@ class Engine:
     async def op_create_project(self, c: Caller, name: str, type: str, required_groups: list,
                                 visibility: str = "private", seed: Any = None) -> dict:
         uid = self._dev(c)
+        if uid in self.cfg.relais_uids:
+            raise LabError("forbidden", "Le relais ne crée pas de projet.")
         token_kc = self._need_token(c)
         if not isinstance(name, str) or not NAME_RE.fullmatch(name) or "--" in name:
             raise LabError("invalid", "Nom invalide : 3 à 40 caractères, minuscules, chiffres et tirets.")
@@ -973,7 +1020,9 @@ class Engine:
     #
     # Le moteur ne fait que LANCER `scripts/app-preview.sh` (I1) et TENIR LE TERME. Aucune logique
     # de réécriture, de base ni de Keycloak ici : voir preview.py pour ce qui est lu du script.
-    # L'essai est celui du PROPRIÉTAIRE du projet (`.owners`), quel que soit celui qui le lance.
+    # L'essai est celui du PROPRIÉTAIRE du projet (`.owners`), quel que soit celui qui le lance —
+    # sauf pour un DÉLÉGUÉ (relais, I5) : le sien, `/dev-<délégué>/`, depuis SON clone, schéma
+    # `<slug>__<délégué>` (choisi par app-preview.sh, qui revérifie la délégation).
     # ═════════════════════════════════════════════════════════════════════════
     def _preview_installed(self) -> bool:
         return os.path.isfile(os.path.join(self.cfg.scripts, "app-preview.sh"))
@@ -993,7 +1042,7 @@ class Engine:
     def _preview_job(self, uid: str) -> Job | None:
         """Job d'essai en file ou en cours pour l'adresse de ce développeur."""
         for job in self.jobs.active("preview"):
-            if self.registry.app_owner(job.app) == uid:
+            if self._preview_targets.get(job.id, self.registry.app_owner(job.app)) == uid:
                 return job
         return None
 
@@ -1071,27 +1120,34 @@ class Engine:
         return work
 
     async def op_preview_deploy(self, c: Caller, app: str) -> dict:
-        """Construit l'essai du projet à l'adresse de son propriétaire, depuis son dossier de travail."""
+        """Construit l'essai du projet à l'adresse de son propriétaire (ou du délégué qui le lance),
+        depuis son dossier de travail."""
         self._app(c, app)
-        owner = self.registry.app_owner(app)
+        owner = self._worker(c, app)
         self._preview_need()
         if not self.cfg.domain or self.cfg.domain == "CHANGE_ME" or not self.cfg.public_origin.startswith("https://"):
             raise LabError("unavailable", "Pas d'adresse d'essai sur un lab sans domaine (HTTPS requis).")
         if not os.path.isdir(self.ws.clone(owner, app)):
             raise LabError("no_workspace", f"Aucun dossier de travail pour « {app} » : ouvrez d'abord son espace "
                                            "de travail (l'essai se construit à partir de ce dossier).")
-        return self._submit("preview", app, c.uid or "?", self._preview_work(owner, app))
+        ticket = self._submit("preview", app, c.uid or "?", self._preview_work(owner, app))
+        self._preview_targets[ticket["job_id"]] = owner
+        if len(self._preview_targets) > 200:      # borné : seuls les jobs encore connus comptent
+            for job_id in [j for j in self._preview_targets if self.jobs.get(j) is None]:
+                self._preview_targets.pop(job_id, None)
+        return ticket
 
     async def op_preview_status(self, c: Caller, app: str) -> dict:
         """L'objet « essai » — lecture seule : ne prend aucun verrou, ne lance que `status`."""
         self._app(c, app)
-        st = await self._preview_status(self.registry.app_owner(app))
+        st = await self._preview_status(self._worker(c, app))
         return preview.view(st, app, self.cfg.preview_ttl_h)
 
     async def op_preview_stop(self, c: Caller, app: str) -> dict:
-        """Arrête l'essai SI l'adresse du propriétaire montre ce projet ; sinon rien n'est arrêté."""
+        """Arrête l'essai SI l'adresse du propriétaire (ou du délégué appelant) montre ce projet ;
+        sinon rien n'est arrêté."""
         self._app(c, app)
-        owner = self.registry.app_owner(app)
+        owner = self._worker(c, app)
         self._preview_need()
         gate = self._preview_gate()
         try:
@@ -1122,8 +1178,11 @@ class Engine:
         """Pourquoi l'essai de `uid` est à démonter, ou None."""
         if st["state"] == "absent":
             return None
-        if not self.registry.app_exists(st["app"]) or self.registry.app_owner(st["app"]) != uid:
+        if not self.registry.app_exists(st["app"]):
             return "son projet a été retiré (ou n'appartient plus à ce développeur)"
+        if self.registry.app_owner(st["app"]) != uid:
+            if not self.registry.is_delegate(st["app"], uid):     # (relais, I5) délégation retirée ou suspendue
+                return "son projet a été retiré (ou n'appartient plus à ce développeur, ni ne lui est délégué)"
         return preview.due(st, time.time(), self.cfg.preview_ttl_h)
 
     async def _preview_expire(self, uid: str) -> bool:
@@ -1214,8 +1273,11 @@ class Engine:
         uid = self._dev(c)
         job = self.jobs.get(job_id) if isinstance(job_id, str) and JOB_RE.fullmatch(job_id) else None
         allowed = job is not None and (
-            c.is_superuser or job.owner == uid
-            or (self.registry.app_exists(job.app) and self.registry.app_owner(job.app) == uid))
+            c.is_superuser
+            or (self.registry.app_exists(job.app) and self.registry.app_owner(job.app) == uid)
+            # son propre job — sur un projet qui n'est pas à un autre, ou qui lui est (encore) délégué
+            or (job.owner == uid and (not self.registry.app_exists(job.app)
+                                      or self.registry.is_delegate(job.app, uid))))
         if job is None or not allowed or (c.scope_app is not None and job.app != c.scope_app):
             raise LabError("not_found", "Job inconnu (ou lancé par un autre développeur, ou perdu au redémarrage du moteur).")
         try:
@@ -1624,13 +1686,18 @@ class Engine:
             raise LabError("invalid", "Cible d'ouverture inconnue : « editor », « conversation » ou « chat-vibe ».",
                            field="target")
         token_kc = self._need_token(c)
-        owner = self.registry.app_owner(app)
+        # (relais, I4) L'espace est indexé par celui qui TRAVAILLE : le propriétaire (pour lui-même et
+        # pour le superutilisateur, comme avant), ou le délégué pour lui-même — `ws-<délégué>`, son
+        # clone, sa maison. L'espace du propriétaire n'est jamais touché par un délégué.
+        owner = self._worker(c, app)
+        delegated = owner != self.registry.app_owner(app)
         current = self.ws.get(owner)
         gh_token = ""
         author = None
         if not (current and current.app == app):
             if viewer == owner:
-                # GH_TOKEN = le jeton GitHub DU DEV. Quand le superutilisateur ouvre l'espace d'un
+                # GH_TOKEN = le jeton GitHub DU DEV (propriétaire, ou délégué : le sien, demandé à
+                # oauth-hub avec SON jeton Keycloak). Quand le superutilisateur ouvre l'espace d'un
                 # autre, aucun jeton n'y est injecté : le sien n'a rien à faire dans la maison d'un autre.
                 gh_token = await self.hub.github_token(token_kc, need_repo_scope=False)
                 # Auteur des commits : le même que pour le premier commit d'un projet (chain.py).
@@ -1646,11 +1713,11 @@ class Engine:
             code, out, err = await self._script("work-clone.sh", [owner, app], timeout=300)
             if code != 0:
                 raise LabError("failed", "work-clone.sh a échoué : " + (self._last(err or out, 4) or f"code {code}"))
-        return await self.ws.open(owner, app, viewer, gh_token, author, target)
+        return await self.ws.open(owner, app, viewer, gh_token, author, target, delegated=delegated)
 
     async def op_workspace_close(self, c: Caller, app: str) -> dict:
         self._app(c, app)
-        owner = self.registry.app_owner(app)
+        owner = self._worker(c, app)
         current = self.ws.get(owner)
         if current and current.app == app:
             return {"app": app, "closed": await self.ws.close(owner)}
@@ -1676,6 +1743,207 @@ class Engine:
         if kind not in ("ws", "pg") or not valid_uid(target):
             return "deny", {"reason": "service inconnu"}
         manager = self.ws if kind == "ws" else self.pg
+        if kind == "ws":
+            # (relais, I3) Un espace ouvert sur le projet d'un autre ne vit que de la délégation : retirée
+            # ou suspendue (même à la main, hors du moteur), plus personne n'y entre.
+            ws = self.ws.get(target)
+            if (ws is not None and ws.app and self.registry.app_owner(ws.app) != target
+                    and not self.registry.is_delegate(ws.app, target)):
+                return "deny", {"reason": "délégation retirée ou suspendue"}
         return manager.authorize(
             target, forwarded_uri, cookie,
             lambda viewer, owner: self.registry.is_dev(viewer) and (viewer == owner or self.registry.is_superuser(viewer)))
+
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # Délégations et relais (chantier « relais », I2) — superutilisateur seul, entrée web seule
+    #
+    # `.delegations` (racine du dépôt, `<app>:<uid>`) n'est écrit QUE par ici, atomiquement (fichier
+    # temporaire puis `rename`, sous un verrou du moteur). Le fichier de suspension
+    # `<LAB_STATE_DIR>/relais/suspendu` aussi ; l'orchestrateur ne fait que le lire (I7).
+    # ═════════════════════════════════════════════════════════════════════════
+    def _superuser_only(self, c: Caller) -> str:
+        if not c.is_superuser:
+            raise LabError("forbidden", SUPERUSER_ONLY)
+        return self._dev(c)
+
+    def _delegations_gate(self) -> asyncio.Lock:
+        if self._delegations_lock is None:
+            self._delegations_lock = asyncio.Lock()
+        return self._delegations_lock
+
+    def _delegations_write(self, lines: list[tuple[str, str]]) -> None:
+        """Réécrit `.delegations` d'un bloc : fichier temporaire dans le même dossier, puis rename."""
+        path = os.path.join(self.cfg.root, ".delegations")
+        fd, tmp = tempfile.mkstemp(prefix=".delegations.", suffix=".tmp", dir=self.cfg.root)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("# Délégations du lab (chantier « relais ») — <app>:<uid>. Écrit par le moteur seul.\n")
+                for app, uid in lines:
+                    fh.write(f"{app}:{uid}\n")
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+
+    def _relais_dir(self) -> str:
+        return os.path.join(self.registry.state_dir(), "relais")
+
+    def _delegate_uids(self) -> list[str]:
+        """Tout uid présent dans `.delegations` (lignes écrites, hors règles) ou dans LAB_RELAIS_UIDS."""
+        uids = {uid for _, uid in self.registry.delegation_lines()} | set(self.cfg.relais_uids)
+        return sorted(u for u in uids if valid_uid(u))
+
+    async def _preview_stop_quiet(self, uid: str, app: str | None = None) -> bool:
+        """Arrête l'essai `/dev-<uid>/` (s'il montre `app`, quand elle est donnée). Best-effort : ne
+        lève jamais ; rend True si quelque chose a été arrêté. N'attend pas un build en cours."""
+        if not self._preview_installed():
+            return False
+        gate = self._preview_gate()
+        try:
+            await asyncio.wait_for(gate.acquire(), timeout=self.cfg.quick_lock_timeout)
+        except asyncio.TimeoutError:
+            audit("(moteur)", "preview_stop", app or "", "error", f"essai de {uid} non arrêté : un essai est en cours")
+            return False
+        try:
+            st = await self._preview_status(uid)
+            if st["state"] == "absent" or (app is not None and st["app"] != app):
+                return False
+            return await self._preview_down(uid, self.cfg.quick_lock_timeout)
+        except LabError as exc:
+            audit("(moteur)", "preview_stop", app or "", "error", f"essai de {uid} non arrêté : {exc.code}")
+            return False
+        finally:
+            gate.release()
+
+    async def op_delegations(self, c: Caller) -> dict:
+        self._superuser_only(c)
+        rows = [{"app": app, "delegate": uid, "owner": self.registry.app_owner(app)}
+                for app, uid in sorted(self.registry.delegation_lines())]
+        return {"delegations": rows, "suspended": self.registry.suspended()}
+
+    async def op_delegation_put(self, c: Caller, app: Any, uid: Any) -> dict:
+        self._superuser_only(c)
+        if not valid_app(app) or not self.registry.app_exists(app):
+            raise LabError("not_found", f"Le projet « {str(app)[:64]} » est inconnu.")
+        if not self.registry.in_deploiement(app):
+            raise LabError("invalid", "Les services du cadriciel ne se délèguent pas.", field="app")
+        shown = str(uid)[:40]
+        if uid == "essai":
+            raise LabError("invalid", "« essai » est réservé.", field="delegate")
+        if uid == self.registry.app_owner(app):
+            raise LabError("invalid", "Le propriétaire n'a pas à être délégué.", field="delegate")
+        if isinstance(uid, str) and self.registry.is_superuser(uid):
+            raise LabError("invalid", "Le superutilisateur n'a pas à être délégué.", field="delegate")
+        if not valid_uid(uid) or not self.registry.is_dev(uid):
+            raise LabError("invalid", f"« {shown} » n'est pas un développeur inscrit.", field="delegate")
+        async with self._delegations_gate():
+            lines = self.registry.delegation_lines()
+            created = (app, uid) not in lines
+            if created:
+                self._delegations_write(lines + [(app, uid)])
+        return {"app": app, "delegate": uid, "created": created}
+
+    async def op_delegation_delete(self, c: Caller, app: Any, uid: Any) -> dict:
+        self._superuser_only(c)
+        removed = False
+        async with self._delegations_gate():
+            lines = self.registry.delegation_lines()
+            kept = [line for line in lines if line != (app, uid)]
+            if len(kept) != len(lines):
+                self._delegations_write(kept)
+                removed = True
+        closed = False
+        # Ce qui ne vivait que de la délégation : son espace sur CE projet, son essai de CE projet. Jamais
+        # l'espace ni l'essai du propriétaire (une ligne écrite à la main ne doit pas les faire tomber).
+        if (valid_app(app) and valid_uid(uid) and uid != self.registry.app_owner(app)
+                and not self.registry.is_superuser(uid)):
+            current = self.ws.get(uid)
+            if current is not None and current.app == app:
+                closed = await self.ws.close(uid)
+            await self._preview_stop_quiet(uid, app)
+        return {"app": app, "delegate": uid, "removed": removed, "workspace_closed": closed}
+
+    async def op_relais_stop(self, c: Caller, reason: Any = None) -> dict:
+        by = self._superuser_only(c)
+        if reason is None:
+            reason = ""
+        if not isinstance(reason, str) or len(reason) > RELAIS_REASON_MAX:
+            raise LabError("invalid", f"reason : texte de {RELAIS_REASON_MAX} caractères au plus.", field="reason")
+        reason = re.sub(r"[\x00-\x1f\x7f]", " ", reason).strip()
+        suspended = self.registry.suspended()
+        if suspended is None:
+            # Écrit AVANT de fermer quoi que ce soit : dès cet instant, toute délégation est sans effet
+            # (jetons d'espace, ouvertures, work-clone.sh, app-preview.sh).
+            folder = self._relais_dir()
+            os.makedirs(folder, mode=0o755, exist_ok=True)
+            suspended = {"by": by, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "reason": reason}
+            fd, tmp = tempfile.mkstemp(prefix=".suspendu.", suffix=".tmp", dir=folder)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(suspended, fh, ensure_ascii=False)
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, self.registry.suspension_path())
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
+        closed, stopped = [], []
+        for uid in self._delegate_uids():
+            if self.registry.is_superuser(uid):
+                continue
+            if self.ws.get(uid) is not None and await self.ws.close(uid):
+                closed.append(uid)
+            if await self._preview_stop_quiet(uid):
+                stopped.append(uid)
+        return {"suspended": suspended, "workspaces_closed": closed, "previews_stopped": stopped}
+
+    async def op_relais_resume(self, c: Caller) -> dict:
+        self._superuser_only(c)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.registry.suspension_path())
+        return {"suspended": None}
+
+    def _relais_uid(self) -> str | None:
+        return self.cfg.relais_uids[0] if self.cfg.relais_uids else None
+
+    def _orchestrator_state(self) -> tuple[dict | None, int | None]:
+        """`<LAB_STATE_DIR>/relais/etat.json` (I6), relayé TEL QUEL s'il est un objet JSON de 256 Kio au
+        plus — jamais interprété. Rend (objet ou None, âge en secondes d'après sa date, ou None)."""
+        path = os.path.join(self._relais_dir(), "etat.json")
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None, None
+        age = max(0, int(time.time() - st.st_mtime))
+        if st.st_size > STATE_MAX:
+            return None, age
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read(STATE_MAX + 1)
+            data = json.loads(raw) if len(raw) <= STATE_MAX else None
+        except (OSError, ValueError):
+            data = None
+        return (data if isinstance(data, dict) else None), age
+
+    async def op_relais(self, c: Caller) -> dict:
+        self._superuser_only(c)
+        uid = self._relais_uid()
+        ws = self.ws.get(uid) if uid else None
+        orchestrator, age = self._orchestrator_state()
+        return {"suspended": self.registry.suspended(),
+                "workspace": {"uid": uid, "open": ws is not None, "app": ws.app if ws else None},
+                "orchestrator": orchestrator, "state_age_s": age}
+
+    async def op_relais_observe(self, c: Caller) -> dict:
+        viewer = self._superuser_only(c)
+        uid = self._relais_uid()
+        ws = self.ws.get(uid) if uid else None
+        if ws is None or not ws.app:
+            raise LabError("no_workspace", "Le relais n'a pas d'espace ouvert.")
+        # Ticket d'OBSERVATEUR (usage unique, 60 s) : la passerelle laisse entrer le superutilisateur
+        # dans l'espace d'un autre (ws_authorize) — rien d'autre n'est ouvert ni remis.
+        ticket = self.access.ticket("ws", viewer, uid)
+        return {"url": f"{self.ws.url(uid)}?ticket={ticket}", "app": ws.app}
