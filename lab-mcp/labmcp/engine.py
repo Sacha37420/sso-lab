@@ -91,6 +91,21 @@ WS_DELEGATE_OPS = frozenset({"me", "project", "logs", "env_list", "run_tests", "
 SUPERUSER_ONLY = "Réservé au superutilisateur."
 RELAIS_REASON_MAX = 200
 STATE_MAX = 256 * 1024
+# (relais-campagne, contrat v1, I1/I3) campagne du relais : bornes et messages FIXES du contrat.
+CAMPAIGN_BUDGET_DEFAULT, CAMPAIGN_BUDGET_MAX = 15, 40
+CAMPAIGN_SPEC_KEYS = {"spec_id": 64, "fingerprint": 128, "title": 200, "cahier_des_charges_md": None, "lots_md": None}
+CAMPAIGN_TEXTS_MAX = 512 * 1024           # les deux textes ensemble, en octets UTF-8
+CAMPAIGN_FILE_MAX = 4 * 1024 * 1024       # lecture de demande.json (textes échappés compris)
+CAMPAIGN_MSG = {
+    "app": "Nom d'app invalide.",
+    "budget": "budget : un entier de 1 à 40.",
+    "spec": "Spécification invalide ou trop grande (512 Kio au plus).",
+    "not_found": "Projet inconnu ou non délégué au relais.",
+    "suspended": "Le relais est suspendu.",
+    "busy": "Une campagne est déjà demandée ou en cours.",
+    "mode": "mode : annuler ou terminer.",
+    "none": "Aucune campagne en cours.",
+}
 _OP: contextvars.ContextVar[str] = contextvars.ContextVar("lab_mcp_op", default="")
 
 # Écart avec GitHub (I5 v8) : cache en mémoire, rafraîchi en arrière-plan.
@@ -1936,7 +1951,110 @@ class Engine:
         orchestrator, age = self._orchestrator_state()
         return {"suspended": self.registry.suspended(),
                 "workspace": {"uid": uid, "open": ws is not None, "app": ws.app if ws else None},
-                "orchestrator": orchestrator, "state_age_s": age}
+                "orchestrator": orchestrator, "state_age_s": age,
+                "campaign_request": self._campaign_request()}
+
+    # ── campagne du relais (relais-campagne, contrat v1, I1 et I3) — entrée web seule ──────────────
+    def _campaign_dir(self) -> str:
+        return os.path.join(self._relais_dir(), "campagne")
+
+    def _campaign_request_raw(self) -> dict | None:
+        """`demande.json` (I3) tel qu'écrit, ou None s'il manque ou est illisible."""
+        try:
+            with open(os.path.join(self._campaign_dir(), "demande.json"), "rb") as fh:
+                raw = fh.read(CAMPAIGN_FILE_MAX + 1)
+            data = json.loads(raw) if len(raw) <= CAMPAIGN_FILE_MAX else None
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _campaign_request(self) -> dict | None:
+        """Champ `campaign_request` de GET /relais : la demande SANS les textes de la spec."""
+        data = self._campaign_request_raw()
+        if data is None:
+            return None
+        app, budget, by, at = (data.get(k) for k in ("app", "budget", "by", "at"))
+        if not (isinstance(app, str) and type(budget) is int and isinstance(by, str) and isinstance(at, str)):
+            return None
+        return {"app": app, "budget": budget, "by": by, "at": at, "spec": isinstance(data.get("spec"), dict)}
+
+    def _campaign_running(self) -> dict | None:
+        """La campagne de `etat.json` (I2) si elle est un objet NON terminal (`terminal is False`), sinon None."""
+        orchestrator, _ = self._orchestrator_state()
+        camp = orchestrator.get("campagne") if orchestrator else None
+        return camp if isinstance(camp, dict) and camp.get("terminal") is False else None
+
+    @staticmethod
+    def _campaign_spec_ok(spec: Any) -> bool:
+        if spec is None:
+            return True
+        if not isinstance(spec, dict) or set(spec) != set(CAMPAIGN_SPEC_KEYS):
+            return False
+        for key, limit in CAMPAIGN_SPEC_KEYS.items():
+            if not isinstance(spec[key], str) or (limit is not None and len(spec[key]) > limit):
+                return False
+        try:
+            size = len(spec["cahier_des_charges_md"].encode("utf-8")) + len(spec["lots_md"].encode("utf-8"))
+        except UnicodeEncodeError:        # demi-paire de substitution isolée (« \ud800 ») : pas de l'UTF-8
+            return False
+        return size <= CAMPAIGN_TEXTS_MAX
+
+    async def op_relais_campaign(self, c: Caller, app: Any = None, budget: Any = CAMPAIGN_BUDGET_DEFAULT,
+                                 spec: Any = None) -> dict:
+        by = self._superuser_only(c)
+        if not valid_app(app):
+            raise LabError("invalid", CAMPAIGN_MSG["app"], field="app")
+        # un booléen n'est pas un entier (True == 1 en Python)
+        if type(budget) is not int or not 1 <= budget <= CAMPAIGN_BUDGET_MAX:
+            raise LabError("invalid", CAMPAIGN_MSG["budget"], field="budget")
+        if not self._campaign_spec_ok(spec):
+            raise LabError("invalid", CAMPAIGN_MSG["spec"], field="spec")
+        uid = self._relais_uid()
+        # Délégation au relais d'après le REGISTRE (`.delegations` tel qu'écrit, et les règles du délégué) —
+        # pas `registry.delegates`, vide pendant une suspension : la suspension a son propre refus, après.
+        if not (uid and self.registry.app_exists(app) and (app, uid) in self.registry.delegation_lines()
+                and self.registry._delegate_ok(app, uid)):
+            raise LabError("not_found", CAMPAIGN_MSG["not_found"])
+        if self.registry.suspended() is not None:
+            raise LabError("conflict", CAMPAIGN_MSG["suspended"], field="suspended")
+        folder = self._campaign_dir()
+        # Aucun `await` entre ce contrôle et l'écriture : deux demandes simultanées ne passent pas toutes deux.
+        if os.path.lexists(os.path.join(folder, "demande.json")) or self._campaign_running() is not None:
+            raise LabError("conflict", CAMPAIGN_MSG["busy"], field="campaign")
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        demande = {"v": 1, "app": app, "budget": budget, "by": by, "at": at,
+                   "spec": dict(spec) if spec is not None else None}
+        os.makedirs(self._relais_dir(), mode=0o755, exist_ok=True)
+        auto_mod.write_atomic(folder, "demande.json", json.dumps(demande, ensure_ascii=False))
+        return {"app": app, "budget": budget, "requested_at": at, "spec": spec is not None}
+
+    async def op_relais_campaign_stop(self, c: Caller, mode: Any = None) -> dict:
+        by = self._superuser_only(c)
+        if mode not in ("annuler", "terminer"):
+            raise LabError("invalid", CAMPAIGN_MSG["mode"], field="mode")
+        folder = self._campaign_dir()
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        request = os.path.join(folder, "demande.json")
+        if os.path.lexists(request):
+            # Campagne seulement DEMANDÉE : la demande est retirée, quel que soit `mode`. Aucun arret.json :
+            # il n'y a rien à arrêter, et un arrêt laissé là s'appliquerait à la campagne suivante.
+            data = self._campaign_request_raw() or {}
+            try:
+                os.unlink(request)
+            except FileNotFoundError:
+                pass                       # l'orchestrateur vient de la prendre : c'est une campagne, plus bas
+            else:
+                shown = data.get("app")
+                return {"app": shown if isinstance(shown, str) else None, "mode": "annuler",
+                        "requested_at": at, "removed_request": True}
+        camp = self._campaign_running()
+        if camp is None:
+            raise LabError("conflict", CAMPAIGN_MSG["none"], field="campaign")
+        auto_mod.write_atomic(folder, "arret.json",
+                              json.dumps({"v": 1, "mode": mode, "by": by, "at": at}, ensure_ascii=False))
+        shown = camp.get("app")
+        return {"app": shown if isinstance(shown, str) else None, "mode": mode, "requested_at": at,
+                "removed_request": False}
 
     async def op_relais_observe(self, c: Caller) -> dict:
         viewer = self._superuser_only(c)

@@ -1,4 +1,4 @@
-# API du moteur du lab — description faisant foi (contrat multi-dev, I5 v11, I9 v7, I10 v9 ; espace-chat v1 ; app-builder-lab v1 ; essai-dev v1 ; modules v1 ; claude-code-app-builder v3 ; relais v1)
+# API du moteur du lab — description faisant foi (contrat multi-dev, I5 v11, I9 v7, I10 v9 ; espace-chat v1 ; app-builder-lab v1 ; essai-dev v1 ; modules v1 ; claude-code-app-builder v3 ; relais v1 ; relais-campagne v1)
 
 Écrite à partir de ce que le code rend réellement (`labmcp/engine.py`). Là où la table d'I5 et ce
 document divergent sur une **forme**, ce document l'emporte.
@@ -72,6 +72,15 @@ par un `tests_all`, un déploiement ou un test.
 Rien ne change pour un appelant qui n'est ni délégué ni le relais. Le jeton d'espace du propriétaire
 garde ses quinze outils.
 
+**Ajout du chantier « relais-campagne » (contrat v1, I1, I3)** — compatible :
+- deux routes, **web seulement, superutilisateur seulement**, aucun outil MCP :
+  `POST /relais/campaign` (lancer une campagne du relais sur une app déléguée, **`202`**) et
+  `POST /relais/campaign/stop` (`annuler` ou `terminer`) — §3.11, « Campagne du relais » ;
+- `GET /relais` gagne le champ `campaign_request` (la demande en attente, sans les textes de la spec) ;
+- un code d'erreur de plus, `conflict` (409, avec `field`) — §2.
+Le moteur n'écrit que deux fichiers (`<LAB_STATE_DIR>/relais/campagne/{demande,arret}.json`, I3) ; c'est
+l'orchestrateur du relais qui fait tout le reste. Rien ne change pour un appelant existant.
+
 **Écarts avec la table d'I5** :
 - routes **en plus** : `GET /mcp/api/groups` (v6) ; `GET /mcp/api/me/database-password`,
   `POST` et `DELETE /mcp/api/me/pgadmin` (I9, v7 — §3.7, formes reprises telles quelles du contrat) ;
@@ -120,13 +129,15 @@ contrôles, même objet rendu, même erreur. Correspondance :
 | `smtp_status` | — | `smtp_status` |
 | `delegations` / `delegation_put` / `delegation_delete` | `GET /delegations` · `PUT` / `DELETE /delegations/<app>/<uid>` | — (relais, §3.11) |
 | `relais` / `relais_stop` / `relais_resume` / `relais_observe` | `GET /relais` · `POST /relais/stop` · `POST /relais/resume` · `POST /relais/observe` | — (relais, §3.11) |
+| `relais_campaign` / `relais_campaign_stop` | `POST /relais/campaign` (`202`) · `POST /relais/campaign/stop` | — (relais-campagne, §3.11) |
 | `auto` / `auto_journal` / `auto_pause_*` / `auto_calendrier_*` / `auto_exclus_put` / `auto_rotation_put` / `auto_token_put` / `auto_demande_post` / `auto_prompts` / `auto_prompt_put` / `auto_prompt_delete` | `GET /auto` · `GET /auto/passages/<id>/journal` · `PUT`/`DELETE /auto/pause` · `PUT`/`DELETE /auto/calendrier` · `PUT /auto/exclus` · `PUT /auto/rotation/<tache>` · `PUT /auto/jetons/<cible>` · `POST /auto/demandes` · `GET /auto/prompts` · `PUT`/`DELETE /auto/prompts/<nom>` | — (nuits, §3.12) |
 
 Conventions de l'entrée web :
 - corps de requête et de réponse en JSON (`Content-Type: application/json`) ; corps de requête ≤ 256 Ko
-  (≤ 4 Mo pour `POST /projects`, qui peut porter une graine) ;
+  (≤ 4 Mo pour `POST /projects`, qui peut porter une graine ; ≤ 4 Mio pour `POST /relais/campaign`, qui
+  peut porter une spécification) ;
 - **tout succès est un `200`** avec un objet JSON (jamais de tableau nu), sauf `POST /me/smtp` qui
-  rend `201` (§3.8) ;
+  rend `201` (§3.8), `POST /auto/demandes` et `POST /relais/campaign` qui rendent `202` (§3.12, §3.11) ;
 - `GET /mcp/healthz` → `{"ok": true}`, sans jeton (sonde de vie ; ne dit rien des scripts ni de
   Docker — `labmcp/web.py`, fonction `healthz`) ;
 - toute erreur a le format du §2 ; un chemin qui n'existe pas rend un `404` sans corps JSON ;
@@ -174,6 +185,7 @@ reformulé. Entrée MCP : le même objet, en JSON, dans le texte de l'erreur d'o
 | `auto_unavailable` | 503 | `auto.sh` absent, en erreur ou illisible (§3.12) ; `detail` fixe | — |
 | `paused` | 409 | demande de passage alors que les nuits sont en pause (§3.12) | — |
 | `demande_en_cours` | 409 | une demande de nuit est déjà en attente ou en cours (§3.12) — distinct de `busy` | — |
+| `conflict` | 409 | campagne du relais (§3.11) : relais suspendu, campagne déjà demandée ou en cours, aucune campagne à arrêter | `field` (`"suspended"` ou `"campaign"`) |
 
 **Exception écrite par I9** : sur les trois routes du §3.7 (`/me/database-password`, `/me/pgadmin`),
 `not_initialized` est rendu en **403** et non en 409 — le contrat le fixe ainsi pour ces routes.
@@ -1047,7 +1059,7 @@ Sous le verrou du lab (`lab-lock.sh python -m labmcp.chain modules …`), délai
 
 ### 3.11 Délégations et relais (chantier « relais », contrat v1, I2) ✅ (moteur seul, `tests/relais/run.sh`)
 
-**Accès** : les sept routes sont **réservées au superutilisateur** (`LAB_SUPERUSER`) — pour tout autre
+**Accès** : les sept routes (neuf avec la campagne, plus bas) sont **réservées au superutilisateur** (`LAB_SUPERUSER`) — pour tout autre
 appelant, relais compris : `403 forbidden`, `detail` « Réservé au superutilisateur. ». Entrée **web
 seulement**, aucun outil MCP ; un jeton d'espace est refusé. Chaque écriture (PUT, DELETE, stop,
 resume) et chaque refus laisse une ligne d'audit (`op` : `delegation_put`, `delegation_delete`,
@@ -1112,13 +1124,19 @@ Supprime le fichier de suspension ; idempotent. Rien n'est rouvert : les délég
 {"suspended": null,
  "workspace": {"uid": "relais", "open": true, "app": "carto-lab"},
  "orchestrator": {"version": 1, "mode": "actif", "…": "…"},
- "state_age_s": 12}
+ "state_age_s": 12,
+ "campaign_request": null}
 ```
 - `workspace` : l'espace du **premier** uid de `LAB_RELAIS_UIDS` (`open` vaut `true` quel que soit son
   mode ; `app` est `null` hors projet). `uid` vaut `null` si `LAB_RELAIS_UIDS` est vide.
 - `orchestrator` : `<LAB_STATE_DIR>/relais/etat.json` (I6), **relayé tel quel**, jamais interprété ;
   `null` s'il est absent, illisible, n'est pas un objet JSON, ou dépasse 256 Kio.
 - `state_age_s` : âge de ce fichier en secondes (date de modification) ; `null` s'il est absent.
+- `campaign_request` (relais-campagne v1) : `null`, ou la demande de campagne **en attente** (`demande.json`,
+  pas encore prise par l'orchestrateur) **sans les textes de la spec** :
+  `{"app": "carto-lab", "budget": 15, "by": "sacha", "at": "2026-12-06T18:00:00Z", "spec": true | false}`.
+  Illisible, ou l'un de ces quatre champs absent ou du mauvais type ⇒ `null`. La campagne **en cours**, elle,
+  est dans `orchestrator.campagne` (I2 du contrat relais-campagne, relayé tel quel).
 
 #### `POST /relais/observe` — sans corps → `{"url", "app"}`
 ```json
@@ -1127,6 +1145,73 @@ Supprime le fichier de suspension ; idempotent. Rien n'est rouvert : les délég
 Ticket d'**observateur** (usage unique, 60 s) pour entrer dans l'espace du relais (premier uid de
 `LAB_RELAIS_UIDS`) avec la session du superutilisateur — rien d'autre n'est ouvert ni remis.
 `409 no_workspace` « Le relais n'a pas d'espace ouvert. » s'il n'a pas d'espace ouvert sur un projet.
+
+#### Campagne du relais (chantier « relais-campagne », contrat v1, I1 et I3) ✅ (moteur seul, `tests/relais/run.sh`, classe `T9_Campagne`)
+
+Une **campagne** : le relais absorbe les PR ouvertes d'une app en une seule branche, fait tout ce qui
+reste (feuille de route, `to_do*.md`, cahier des charges, spec App Builder), teste, et ouvre **une** PR.
+Tout le travail est celui de l'orchestrateur (`automatisation/relais/`) ; le moteur ne fait que déposer la
+demande et l'arrêt, sous `<LAB_STATE_DIR>/relais/campagne/` (0700, créé s'il manque ; fichiers 0600,
+écrits d'un bloc : temporaire du même dossier puis `rename`). Mêmes accès que les autres routes de cette
+section (superutilisateur seul, entrée web seule, audit de chaque appel et de chaque refus — un corps
+illisible compris — `op` : `relais_campaign`, `relais_campaign_stop`).
+
+##### `POST /relais/campaign` — lancer → **`202`**
+```json
+{"app": "carto-lab", "budget": 15, "spec": null}
+```
+ou, avec la spécification App Builder liée (remise par le navigateur du superutilisateur) :
+```json
+{"app": "carto-lab", "budget": 15,
+ "spec": {"spec_id": "42", "fingerprint": "sha256:…", "title": "Carto Lab",
+          "cahier_des_charges_md": "…", "lots_md": "…"}}
+```
+- `budget` : entier de 1 à 40 (un booléen n'est pas un entier, `15.0` non plus) ; **absent** ⇒ 15 ;
+  `null` ⇒ refusé.
+- `spec` : absente ou `null` ; sinon un objet avec **exactement** ces cinq clés, toutes chaînes ;
+  `spec_id` ≤ 64 caractères, `fingerprint` ≤ 128, `title` ≤ 200 ; `cahier_des_charges_md` + `lots_md`
+  ≤ 512 Kio **en octets UTF-8** (une demi-paire de substitution isolée n'est pas de l'UTF-8 : refusée).
+- corps ≤ 4 Mio (512 Kio de texte échappé en JSON tiennent au pire en 3 Mio) ; les autres clés du corps
+  sont ignorées.
+
+Succès :
+```json
+{"app": "carto-lab", "budget": 15, "requested_at": "2026-12-06T18:00:00Z", "spec": true}
+```
+Effet : écrit `demande.json` = `{"v": 1, "app", "budget", "by": "<uid>", "at": "<requested_at>",
+"spec": null | {les cinq clés}}`. Rien d'autre : ni espace, ni GitHub.
+
+Refus, contrôlés **dans cet ordre** — rien n'est écrit :
+
+| Cas | Réponse |
+|---|---|
+| appelant non superutilisateur | `403 forbidden` « Réservé au superutilisateur. » (avant même la lecture du corps) |
+| `app` absente ou mal formée | `400 invalid`, `field: "app"`, « Nom d'app invalide. » |
+| `budget` hors 1..40 ou non entier | `400 invalid`, `field: "budget"`, « budget : un entier de 1 à 40. » |
+| `spec` mal formée ou trop grande | `400 invalid`, `field: "spec"`, « Spécification invalide ou trop grande (512 Kio au plus). » |
+| app inconnue, ou sans ligne `<app>:<relais>` dans `.delegations` (`<relais>` = premier uid de `LAB_RELAIS_UIDS`) respectant les règles du délégué | `404 not_found` « Projet inconnu ou non délégué au relais. » |
+| relais suspendu | `409 conflict`, `field: "suspended"`, « Le relais est suspendu. » |
+| `demande.json` présent (même illisible), ou `orchestrator.campagne` est un objet avec `terminal` **`false`** | `409 conflict`, `field: "campaign"`, « Une campagne est déjà demandée ou en cours. » |
+
+La délégation est lue dans le registre **tel qu'écrit** (une suspension ne la fait pas disparaître : elle
+a son propre refus, juste après). Une `campagne` absente, `null`, ou dont `terminal` n'est pas
+exactement `false` ne bloque pas. Corps illisible, non objet ou trop gros : `400 invalid` (format du §2).
+
+##### `POST /relais/campaign/stop` — `{"mode": "annuler" | "terminer"}` → `200`
+```json
+{"app": "carto-lab", "mode": "terminer", "requested_at": "2026-12-06T19:00:00Z", "removed_request": false}
+```
+- `annuler` : la session en cours est tuée, rien n'est poussé, aucune PR ; `terminer` : la session en
+  cours va à son terme, puis phase finale (tests, essai, PR unique avec ce qui est fait). Effet : écrit
+  `arret.json` = `{"v": 1, "mode", "by", "at": "<requested_at>"}` ; `app` = `orchestrator.campagne.app`.
+- Campagne seulement **demandée** (`demande.json` présent) : le fichier est supprimé, quel que soit
+  `mode`, et la réponse porte `"mode": "annuler", "removed_request": true` (`app` lue dans la demande,
+  `null` si elle était illisible). **Aucun `arret.json` n'est écrit** dans ce cas : il n'y a rien à
+  arrêter, et un arrêt laissé là s'appliquerait à la campagne suivante.
+
+Refus, dans cet ordre : `403` comme ci-dessus ; `400 invalid`, `field: "mode"`, « mode : annuler ou
+terminer. » ; `409 conflict`, `field: "campaign"`, « Aucune campagne en cours. » (ni demande, ni campagne
+non terminale dans `etat.json`).
 
 #### Configuration
 `LAB_RELAIS_UIDS` (environnement du moteur, `docker-compose.yml`) : CSV, défaut `relais`. Les uid mal

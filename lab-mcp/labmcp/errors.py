@@ -38,6 +38,8 @@ STATUS = {
     "auto_unavailable": 503,   # auto.sh absent, en erreur ou sortie illisible ; `detail` fixe
     "paused": 409,             # demande lancer/rattraper alors que les nuits sont en pause
     "demande_en_cours": 409,   # une demande est déjà en attente ou en cours (≠ `busy` 423, verrou)
+    # (relais-campagne, contrat v1, I1)
+    "conflict": 409,           # campagne du relais : suspendu, déjà demandée ou en cours, aucune en cours ; `field`
 }
 
 

@@ -221,4 +221,35 @@ Contrat : `chantiers/relais/CONTRAT.md` (non versionné).
   jamais substitués dans les données de l'élément.
 - Pause automatique tant qu'une session Claude du propriétaire est active (transcript de moins
   de 10 min sous `~/.claude/projects` ou l'espace du superutilisateur).
+- **Campagne** (contrat `chantiers/relais-campagne/CONTRAT.md`, non versionné) : tout le travail
+  restant d'**une** app déléguée, réuni en **une** PR testée. Lancement depuis lab-admin
+  (`/automatisation`, onglet « Développeur IA ») : le moteur écrit
+  `<état>/relais/campagne/demande.json` (app, budget de 1 à 40 sessions, défaut 15, spécification
+  App Builder facultative) ; l'orchestrateur la revalide (invalide ⇒ supprimée, ligne au journal) et
+  la prend dès qu'aucun élément n'est en cours. Une seule campagne à la fois ; pendant qu'elle tourne,
+  **aucun élément ordinaire** n'est lancé (`mode` : `campagne`), la file attend.
+  - Déroulé, un pas à la fois, état persisté (`.lab-state/relais/orchestre/campagne.json`, reprise au
+    même point) : `preparation` (espace ouvert, branche `relais/campagne-<app>-<AAAAMMJJHHMM>` créée
+    depuis la tête de la branche par défaut, spécification écrite dans la maison de l'espace,
+    `~/.lab/campagne/spec.md`, jamais dans le dépôt) → `fusion` (PR ouvertes vers la branche par
+    défaut, du dépôt, non brouillons, par numéro croissant : `git merge --no-ff` dans le conteneur ;
+    conflit ⇒ une session de résolution, sinon PR laissée ouverte ; branche réunie rouge ⇒ une
+    correction, sinon toutes écartées) → `inventaire` (une session lit feuille de route, `to_do*.md`,
+    cahier des charges, spécification, et rend un plan de 40 tâches au plus ; elle ne modifie rien) →
+    `travail` (une session par tâche ; rouge ⇒ une correction ; encore rouge ⇒ branche remise au
+    dernier commit vert, tâche en échec, on continue) → `finale` (essai `/dev-relais`, non bloquant)
+    → `pr` (push du dernier vert dans le conteneur, **une** PR, commentaire « Absorbée dans #N » sur
+    chaque PR absorbée). La fusion reste humaine, **par merge commit** (les PR absorbées sont alors
+    marquées fusionnées) ; le suivi du déploiement est celui des éléments.
+  - Budget : **toute** session compte (fusion, inventaire, tâche, correction) ; la campagne ignore la
+    plage horaire et la limite du jour. Budget épuisé ⇒ phase finale avec ce qui est fait (tâches
+    restantes `non_commencee`). Elle s'**interrompt** (puis reprend) sur une session Claude active du
+    propriétaire ou une limite d'usage ; elle **s'arrête** sur suspension (`annulee`, rien poussé),
+    jeton refusé ou délégation retirée (`echec`).
+  - Arrêt depuis lab-admin (`arret.json`, lu toutes les `RELAIS_TICK_S` secondes) : « annuler » tue la
+    session en cours (< 10 s), rien n'est poussé ; « terminer » laisse la session finir puis passe à la
+    phase finale (PR avec ce qui est fait).
+  - Outils de l'agent : ceux d'un élément, plus `Bash(git merge:*)` (campagne seulement) ; prompts
+    `relais-campagne-{fusion,inventaire,travail}.md` (mêmes marqueurs, surchargeables depuis
+    l'onglet Prompts). État publié : clé `campagne` de `etat.json` (`relais.sh etat` l'affiche).
 - Essais sans rien de réel : `bash automatisation/tests/relais/run.sh`.

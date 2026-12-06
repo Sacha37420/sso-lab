@@ -10,6 +10,11 @@ demande ; toute autre commande échoue bruyamment (code 99, trace dans inconnus.
 
 « Conteneur » ws-<uid> : son /work/<app> est $FAUX_WORK/<uid>/<app>, sa maison $FAUX_WORK/<uid>/.home.
 Scénario de la session : contenu de $FAUX_DIR/scenario (ok, rouge, rouge2, lent, authko, rien, limite).
+Session de CAMPAGNE (ligne « - campagne : » dans la mission) : $FAUX_DIR/scenario-campagne.json
+  {"plan": [...], "inventaire": "illisible"|…, "inventaire_salit": true, "fusion": "resout"|"echoue",
+   "correction_fusion": "vert"|"rouge", "taches": {"<n>": "ok|rouge|rouge2|rien|impossible|aucun|lent|lent3|limite|authko"}}
+  docker exec … ws-<uid> git …          → git dans le clone (trace git-ws.jsonl)
+  docker exec -i … ws-<uid> sh -c '… /home/coder/.lab/campagne …'  → spécification dans la maison
 Chaque session est tracée dans $FAUX_DIR/claude-appels.jsonl (argv complet sauf le prompt, résumé ;
 présence et valeur du jeton dans l'environnement).
 """
@@ -46,11 +51,85 @@ def git(cwd, *a, check=True):
     return r.stdout.strip()
 
 
-def resultat(sid, statut, resume="", err=False, texte=None):
-    r = texte if texte is not None else "Travail fini.\nRELAIS-RESULTAT: " + json.dumps(
-        {"statut": statut, "titre_pr": "Correctif factice", "resume": resume or "Résumé factice."}, ensure_ascii=False)
+def resultat(sid, statut, resume="", err=False, texte=None, plan=None):
+    o = {"statut": statut, "titre_pr": "Correctif factice", "resume": resume or "Résumé factice."}
+    if plan is not None:
+        o["plan"] = plan
+    r = texte if texte is not None else "Travail fini.\nRELAIS-RESULTAT: " + json.dumps(o, ensure_ascii=False)
     print(json.dumps({"type": "result", "subtype": "error" if err else "success", "is_error": err, "num_turns": 3,
                       "result": r, "session_id": sid}, ensure_ascii=False))
+
+
+def lent(sid, duree=120):
+    # Processus « du conteneur » : session à part, il survit à la mort du client docker.
+    p = subprocess.Popen(["sh", "-c", f"sleep {duree} # claude {sid}"], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    open(os.path.join(D, "claude-pid"), "w").write(f"{p.pid} sh -c sleep {duree} # claude {sid}\n")
+    p.wait()
+    sys.exit(137)
+
+
+def session_campagne(uid, app, cmd, env_tok, prompt, reste, sid, reprise):
+    sc = json.load(open(os.path.join(D, "scenario-campagne.json")))
+    phase = re.search(r"^- phase : (\S+)$", prompt, re.M).group(1)
+    br = re.search(r"^- branche de campagne : (relais/\S+) ", prompt, re.M).group(1)
+    mt = re.search(r"^- tâche : (\d+)$", prompt, re.M)
+    n = mt.group(1) if mt else None
+    scen = sc.get("taches", {}).get(n, "ok") if n else sc.get(phase, "")
+    trace("claude-appels.jsonl", {"argv_docker": argv[:argv.index("claude")], "claude": reste, "jeton": env_tok,
+                                  "campagne": True, "phase": phase, "tache": n, "scenario": scen, "reprise": reprise,
+                                  "prompt_donnees": "\n<<<DONNEES\n" in prompt, "prompt_tests": "\n<<<TESTS\n" in prompt,
+                                  "spec": "/home/coder/.lab/campagne/spec.md" in prompt})
+    clone = os.path.join(W, uid, app)
+    if phase == "inventaire":
+        if sc.get("inventaire_salit"):
+            open(os.path.join(clone, "salete.txt"), "w").write("ne doit pas rester\n")
+            git(clone, "add", "-A")
+            git(clone, "commit", "-q", "-m", "inventaire : ne devrait pas committer")
+            open(os.path.join(clone, "non-suivi.txt"), "w").write("x\n")
+        if sc.get("inventaire") == "illisible":
+            return resultat(sid, "", texte="Je n'ai pas de plan.")
+        return resultat(sid, "fait", "Inventaire factice.", plan=sc.get("plan", []))
+    if phase == "fusion":
+        sha = re.search(r"^- sha : ([0-9a-f]{40})$", prompt, re.M).group(1)
+        git(clone, "switch", "-q", br)
+        if sc.get("fusion", "resout") == "resout":
+            git(clone, "merge", "--no-ff", "--no-edit", "-X", "theirs", sha)
+            return resultat(sid, "fait", "Conflit résolu.")
+        git(clone, "merge", "--no-ff", "--no-edit", sha, check=False)       # conflit laissé en plan
+        return resultat(sid, "impossible", "Conflit non résolu.")
+    if phase == "correction" and n is None:                                 # correction de la fusion
+        contenu = "vert" if sc.get("correction_fusion", "vert") == "vert" else "ROUGE"
+        os.makedirs(os.path.join(clone, "backend"), exist_ok=True)
+        open(os.path.join(clone, "backend", "relais.txt"), "w").write(f"{contenu} fusion {time.time()}\n")
+        git(clone, "add", "-A")
+        git(clone, "commit", "-q", "-m", f"correction de fusion : {contenu}")
+        return resultat(sid, "fait", f"Correction de fusion ({contenu}).")
+    if scen == "lent":
+        lent(sid)
+    if scen == "lent3" and not reprise:
+        time.sleep(3)
+    if scen == "authko":
+        resultat(sid, "", err=True, texte="Invalid API key · Please run /login")
+        sys.exit(1)
+    if scen == "limite":
+        resultat(sid, "", err=True, texte="Claude AI usage limit reached|1762900000")
+        sys.exit(1)
+    if scen == "rien":
+        return resultat(sid, "rien_a_faire", f"Tâche {n} : déjà faite.")
+    if scen == "impossible":
+        return resultat(sid, "impossible", f"Tâche {n} : impossible.")
+    if scen == "aucun":
+        return resultat(sid, "fait", f"Tâche {n} : rien commité.")
+    if not reprise:
+        git(clone, "switch", "-q", br)
+    contenu = "ROUGE" if scen == "rouge2" or (scen == "rouge" and not reprise) else "vert"
+    os.makedirs(os.path.join(clone, "backend"), exist_ok=True)
+    open(os.path.join(clone, "backend", "relais.txt"), "w").write(f"{contenu} tache {n} {time.time()}\n")
+    open(os.path.join(clone, "backend", f"tache-{n}.txt"), "w").write(f"{contenu}\n")
+    git(clone, "add", "-A")
+    git(clone, "commit", "-q", "-m", f"tâche {n} : {contenu}")
+    resultat(sid, "fait", f"Tâche {n} : fait ({contenu}).")
 
 
 def session(uid, app, cmd, env_tok):
@@ -59,6 +138,8 @@ def session(uid, app, cmd, env_tok):
     reste = cmd[:i + 1] + ["<prompt>"] + cmd[i + 2:]
     sid = cmd[cmd.index("--session-id") + 1] if "--session-id" in cmd else cmd[cmd.index("--resume") + 1]
     reprise = "--resume" in cmd
+    if re.search(r"^- campagne : ", prompt, re.M):
+        return session_campagne(uid, app, cmd, env_tok, prompt, reste, sid, reprise)
     scen = open(os.path.join(D, "scenario")).read().strip()
     trace("claude-appels.jsonl", {"argv_docker": argv[:argv.index("claude")], "claude": reste, "jeton": env_tok, "git_email": os.environ.get("GIT_AUTHOR_EMAIL", ""),
                                   "scenario": scen, "reprise": reprise, "prompt_debut": prompt[:200],
@@ -124,6 +205,12 @@ def exec_():
     if cmd and cmd[0] == "claude":
         tok = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") if "CLAUDE_CODE_OAUTH_TOKEN" in opts["-e"] else None
         return session(uid, app, cmd, tok)
+    if cmd[:2] == ["sh", "-c"] and "/home/coder/.lab/campagne" in cmd[2]:
+        maison = os.path.join(W, uid, ".home")
+        os.makedirs(maison, exist_ok=True)
+        trace("ws-sh.jsonl", {"script": cmd[2], "u": opts["-u"], "entree": not sys.stdin.isatty()})
+        r = subprocess.run(["sh", "-c", cmd[2].replace("/home/coder", maison)], stdin=sys.stdin)
+        sys.exit(r.returncode)
     if cmd[:2] == ["sh", "-c"] and "agent-activity" in cmd[2]:
         maison = os.path.join(W, uid, ".home")
         os.makedirs(maison, exist_ok=True)
@@ -135,6 +222,14 @@ def exec_():
         trace("pushes.jsonl", {"cmd": cmd, "u": opts["-u"], "w": opts["-w"], "t": time.time()})
         r = subprocess.run(cmd, cwd=clone, capture_output=True, text=True,
                            env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
+        sys.stderr.write(r.stderr)
+        sys.exit(r.returncode)
+    if cmd and cmd[0] == "git":
+        clone = os.path.join(W, uid, app)
+        trace("git-ws.jsonl", {"cmd": cmd, "u": opts["-u"], "w": opts["-w"], "e": opts["-e"]})
+        r = subprocess.run(cmd, cwd=clone, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
+        sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
         sys.exit(r.returncode)
     inconnu()
