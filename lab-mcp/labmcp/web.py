@@ -26,6 +26,9 @@ MAX_BODY = 256 * 1024
 # 12 octets chacun une fois échappés en JSON (« \\ud83d\\ude00 »), 19,2 Mo. Sa taille réelle est contrôlée
 # en caractères par le moteur ; ceci n'est que le plafond du corps brut de cette route.
 MAX_BODY_CREATE = 20 * 1024 * 1024
+# (automatisation-ui v3, I7) un prompt fait jusqu'à 60 000 caractères, soit jusqu'à 12 octets chacun une fois
+# échappés en JSON : 720 000 octets ; sa taille réelle est jugée par auto.sh.
+MAX_BODY_PROMPT = 1024 * 1024
 
 
 def error_response(exc: LabError) -> JSONResponse:
@@ -188,6 +191,37 @@ def routes(engine: Engine) -> list[Route]:
     async def relais_resume(r, c): return await call("relais_resume", c)
     async def relais_observe(r, c): return await call("relais_observe", c)
 
+    # (automatisation-ui, contrat v2, I5) — superutilisateur seul ; aucun outil MCP.
+    async def auto_state(r, c): return await call("auto", c)
+    async def auto_journal(r, c):
+        return await call("auto_journal", c, passage=r.path_params["passage"], n=q(r, "n"))
+    async def auto_pause_put(r, c): return await call("auto_pause_put", c, reason=(await body(r)).get("reason"))
+    async def auto_pause_delete(r, c): return await call("auto_pause_delete", c)
+    async def auto_calendrier_put(r, c):
+        return await call("auto_calendrier_put", c, jours=(await body(r)).get("jours"))
+    async def auto_calendrier_delete(r, c): return await call("auto_calendrier_delete", c)
+    async def auto_exclus_put(r, c): return await call("auto_exclus_put", c, apps=(await body(r)).get("apps"))
+    async def auto_rotation_put(r, c):
+        return await call("auto_rotation_put", c, tache=r.path_params["tache"], app=(await body(r)).get("app"))
+    async def auto_prompts(r, c): return await call("auto_prompts", c)
+    async def auto_prompt_put(r, c):
+        return await call("auto_prompt_put", c, nom=r.path_params["nom"], texte=(await body(r, MAX_BODY_PROMPT)).get("texte"))
+    async def auto_prompt_delete(r, c): return await call("auto_prompt_delete", c, nom=r.path_params["nom"])
+    async def auto_token_put(r, c):
+        return await call("auto_token_put", c, cible=r.path_params["cible"], token=(await body(r)).get("token"))
+
+    async def auto_demande_post(request: Request) -> Response:
+        """Rend 202 : la demande est déposée, l'hôte la traitera (I3)."""
+        caller = request.scope.get("lab.caller")
+        try:
+            if not isinstance(caller, Caller):
+                raise LabError("unauthorized", "Jeton requis.")
+            d = await body(request)
+            return JSONResponse(await call("auto_demande_post", caller, type=d.get("type"), tache=d.get("tache")),
+                                status_code=202)
+        except LabError as exc:
+            return error_response(exc)
+
     async def db_password(request: Request) -> Response:
         """Le seul secret que l'API rende : jamais mis en cache, ni par le navigateur ni par un relais."""
         caller = request.scope.get("lab.caller")
@@ -267,6 +301,14 @@ def routes(engine: Engine) -> list[Route]:
         R("/delegations/{app}/{uid}", delegation_put, "PUT"), R("/delegations/{app}/{uid}", delegation_delete, "DELETE"),
         R("/relais", relais, "GET"), R("/relais/stop", relais_stop, "POST"),
         R("/relais/resume", relais_resume, "POST"), R("/relais/observe", relais_observe, "POST"),
+        R("/auto", auto_state, "GET"), R("/auto/passages/{passage}/journal", auto_journal, "GET"),
+        R("/auto/pause", auto_pause_put, "PUT"), R("/auto/pause", auto_pause_delete, "DELETE"),
+        R("/auto/calendrier", auto_calendrier_put, "PUT"), R("/auto/calendrier", auto_calendrier_delete, "DELETE"),
+        R("/auto/exclus", auto_exclus_put, "PUT"), R("/auto/rotation/{tache}", auto_rotation_put, "PUT"),
+        R("/auto/jetons/{cible}", auto_token_put, "PUT"),
+        R("/auto/prompts", auto_prompts, "GET"),
+        R("/auto/prompts/{nom}", auto_prompt_put, "PUT"), R("/auto/prompts/{nom}", auto_prompt_delete, "DELETE"),
+        Route(P + "/auto/demandes", auto_demande_post, methods=["POST"]),
         Route(P + "/hooks/github/{app}", hook, methods=["POST"]),
         Route(P + "/ws-auth", ws_auth, methods=["GET"]),
         Route("/mcp/healthz", healthz, methods=["GET"]),

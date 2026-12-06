@@ -3,7 +3,8 @@
 
 Script DÉTERMINISTE : aucune IA ne prend ses décisions. Il tient une file d'éléments (PR de nuit
 ouvertes, décisions « Ⓟ » tranchées, constats « proposé » des rapports de nuit) sur les apps
-DÉLÉGUÉES au relais, et traite un élément à la fois :
+DÉLÉGUÉES au relais — puis, en dernier, le premier lot « à faire » de FEUILLE_DE_ROUTE.md (source
+« feuille », contrat chantiers/automatisation-ui v3, I9) — et traite un élément à la fois :
 
   espace → session → tests → [correction → tests] → pr → (attente_fusion → suivi)
 
@@ -26,6 +27,9 @@ Règles qui tiennent tout le reste :
     pendant chaque sous-processus : présent ⇒ tout est tué, rien n'est poussé ;
   • tout texte qui sort (PR, commentaire, ticket, journal) passe par le filtre de secrets des
     nuits (automatisation/lib/outils.py).
+  • prompts (automatisation-ui v3, I7) : texte effectif = surcharge <LAB_STATE_DIR>/auto/prompts/<nom>
+    (écrite par auto.sh, jamais ici) sinon le dépôt ; marqueurs {{app}} {{depot}} {{element}}
+    {{source}} {{phase}} {{fin}} substitués dans les consignes, jamais dans les données.
 Bibliothèque standard seule.
 """
 from __future__ import annotations
@@ -78,8 +82,15 @@ DISALLOWED_TOOLS = [
 
 CLIENT_ID = "lab-relais"
 REALM = "ssolab"
-SOURCES_ORDRE = {"decision": 0, "pr_nuit": 1, "propose": 2}
-ID_RE = re.compile(r"^(pr|decision|propose)-[a-z0-9][a-z0-9_-]{0,62}-[0-9a-f]{1,12}$|^(pr|decision)-[a-z0-9][a-z0-9_-]{0,62}-[0-9]{1,7}$")
+SOURCES_ORDRE = {"decision": 0, "pr_nuit": 1, "propose": 2, "feuille": 3}          # contrat automatisation-ui v3, I9
+ID_RE = re.compile(r"^(pr|decision|propose)-[a-z0-9][a-z0-9_-]{0,62}-[0-9a-f]{1,12}$|^(pr|decision)-[a-z0-9][a-z0-9_-]{0,62}-[0-9]{1,7}$"
+                   r"|^feuille-[a-z0-9][a-z0-9_-]{0,62}-[0-9]{1,4}$")
+# Marqueurs des prompts relais-*.md (contrat automatisation-ui v3, I7) : liste FERMÉE, accolades doubles,
+# minuscules. Substitués dans les textes de consigne seulement, jamais dans les données de l'élément.
+MARQUEURS_RELAIS = ("app", "depot", "element", "source", "phase", "fin")
+MARQUEUR_RE = re.compile(r"\{\{(" + "|".join(MARQUEURS_RELAIS) + r")\}\}")
+NOM_PROMPT_RE = re.compile(r"^relais-[a-z0-9_][a-z0-9_-]{0,33}\.md$")
+PROMPT_MAX = 256 * 1024                 # octets ; A borne une surcharge à 60 000 caractères
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
 
@@ -135,6 +146,7 @@ F_REFRESH = os.path.join(S, "refresh-token")
 F_CLAUDE = os.path.join(S, "claude-token")
 TRAVAIL = reglage("RELAIS_TRAVAIL", os.path.join(os.path.expanduser("~"), "lab-work", "auto", "relais"))
 RUNS = os.path.join(STATE, "auto", "runs")
+SURCHARGES = os.path.join(STATE, "auto", "prompts")   # I7 : écrites par auto.sh (secteur auto), lues ici seulement
 
 TICK = max(1, min(5, reglage_int("RELAIS_TICK_S", 2)))
 MOTEUR_URL = reglage("RELAIS_MOTEUR_URL", f"https://{DOMAIN}/mcp/api").rstrip("/")
@@ -788,15 +800,23 @@ def tronquer(s: str, n: int) -> str:
     return s if len(s) <= n else s[:n] + "\n[… tronqué]"
 
 
-def source_pr_nuit(app: str, repo: str, ouvertes: dict) -> list[dict]:
+def source_pr_nuit(app: str, repo: str, ouvertes: dict, relais_ouvertes: dict | None = None) -> list[dict]:
+    """PR de nuit ouvertes. relais_ouvertes[app] : True si une PR relais/… est ouverte sur le dépôt,
+    None si la liste est illisible (on ne sait pas), False sinon — lu par la source « feuille »."""
+    if relais_ouvertes is None:
+        relais_ouvertes = {}
     st, prs = github("GET", f"/repos/{repo}/pulls?state=open&per_page=100")
     if st != 200 or not isinstance(prs, list):
         log(f"⚠ {app} : PR ouvertes illisibles ({st})")
+        relais_ouvertes[app] = None
         return []
+    relais_ouvertes.setdefault(app, False)
     out = []
     for pr in prs:
         head = pr.get("head") or {}
         ref = str(head.get("ref", ""))
+        if ref.startswith("relais/") and (head.get("repo") or {}).get("full_name") == repo:
+            relais_ouvertes[app] = True
         if not ref.startswith("auto/") or (head.get("repo") or {}).get("full_name") != repo:
             continue
         n = int(pr.get("number", 0))
@@ -906,14 +926,126 @@ def source_propositions(deleguees: dict, ouvertes: dict) -> list[dict]:
     return out
 
 
+# ─── source « feuille » (contrat automatisation-ui v3, I9) ─────────────────────
+#
+# Règle retenue pour « le premier lot à faire » de FEUILLE_DE_ROUTE.md (branche par défaut, lue par
+# l'API GitHub) — établie sur le gabarit _templates/regles/FEUILLE_DE_ROUTE.md et les 14 feuilles
+# réelles de deploiement/ (relevé du 2026-12-06) :
+#   • un lot = une ligne « ## Lot <N> — <titre> » (N entier, 1 à 4 chiffres), suivie de son bloc
+#     jusqu'au titre de niveau 1 ou 2 suivant, ou jusqu'à une ligne « --- » ;
+#   • le titre porte « ·   statut : à faire | en cours | livré » (gabarit). S'il y est :
+#       à faire ⇔ statut « à faire » ; « en cours » (quelqu'un y travaille : un seul lot en cours par
+#       app) et « livré » ne sont jamais pris. Un « Vérifié le » daté dans un lot « à faire » est une
+#       vérification PARTIELLE (vu dans les feuilles réelles) : il ne le clôt pas ;
+#     sans statut dans le titre : à faire ⇔ aucune ligne « **Vérifié le :** » portant une date
+#       AAAA-MM-JJ (ligne absente, vide, « — » ou texte du gabarit = non renseignée) ;
+#   • on prend le PREMIER lot à faire dans l'ordre du fichier, jamais un suivant : si son id
+#     feuille-<app>-<N> est déjà dans les éléments faits (PR non fusionnée puis fermée, impossible,
+#     échec…), la source ne propose rien pour cette app tant que la feuille ne change pas ou que
+#     `relais.sh oublier feuille-<app>-<N>` n'est pas lancé ;
+#   • un numéro de lot répété : seule la première occurrence compte.
+# Une app n'a jamais deux éléments ouverts : pas de lot proposé si une PR relais/… est ouverte sur
+# son dépôt (ou si la liste des PR est illisible), ni si une PR du relais y attend fusion ou suivi.
+
+LOT_RE = re.compile(r"^## Lot (\d{1,4}) — (.+?)(?:\s+·\s+statut\s*:\s*(.*?))?\s*$")
+VERIFIE_RE = re.compile(r"^\*\*Vérifié le\s*:\*\*(.*)$")
+
+
+def lots_feuille(texte: str) -> tuple[str, list[dict]]:
+    """→ (en-tête = tout ce qui précède le premier lot, [{n, titre, statut, a_faire, texte}])."""
+    lignes = texte.splitlines()
+    entete: list[str] = []
+    lots: list[dict] = []
+    cour: dict | None = None
+    for ligne in lignes:
+        m = LOT_RE.match(ligne)
+        if m:
+            cour = {"n": int(m.group(1)), "titre": m.group(2).strip(),
+                    "statut": (m.group(3) or "").strip().lower() or None, "lignes": [ligne]}
+            lots.append(cour)
+            continue
+        if cour is not None and (ligne.startswith("## ") or ligne.startswith("# ") or ligne.strip() == "---"):
+            cour = None
+        if cour is not None:
+            cour["lignes"].append(ligne)
+        elif not lots:
+            entete.append(ligne)
+    vus: set[int] = set()
+    out = []
+    for l in lots:
+        if l["n"] in vus:
+            continue
+        vus.add(l["n"])
+        corps = "\n".join(l.pop("lignes")).rstrip()
+        if l["statut"] is not None:
+            a_faire = l["statut"].startswith(("à faire", "a faire"))
+        else:
+            date = False
+            for x in corps.splitlines():
+                mv = VERIFIE_RE.match(x.strip())
+                if mv and re.search(r"\d{4}-\d{2}-\d{2}", mv.group(1)):
+                    date = True
+            a_faire = not date
+        out.append({**l, "a_faire": a_faire, "texte": corps})
+    return "\n".join(entete).strip(), out
+
+
+def premier_lot_a_faire(texte: str) -> tuple[str, dict | None]:
+    entete, lots = lots_feuille(texte)
+    for l in lots:
+        if l["a_faire"]:
+            return entete, l
+    return entete, None
+
+
+def lire_feuille(repo: str) -> tuple[str | None, str]:
+    """FEUILLE_DE_ROUTE.md de la branche par défaut → (texte | None, lien html)."""
+    st, o = github("GET", f"/repos/{repo}/contents/FEUILLE_DE_ROUTE.md")
+    if st != 200 or not isinstance(o, dict) or o.get("type") != "file" or o.get("encoding") != "base64":
+        return None, ""
+    try:
+        brut = base64.b64decode(str(o.get("content", "")), validate=False)
+    except ValueError:
+        return None, ""
+    if len(brut) > 1 << 20:
+        return None, ""
+    url = str(o.get("html_url") or "")
+    return brut.decode("utf-8", "replace"), url if url.startswith("https://") else ""
+
+
+def source_feuille(app: str, repo: str, relais_ouvert, occupees: set) -> list[dict]:
+    if relais_ouvert is not False or app in occupees:
+        return []
+    texte, url = lire_feuille(repo)
+    if texte is None:
+        log(f"⚠ {app} : FEUILLE_DE_ROUTE.md illisible sur la branche par défaut")
+        return []
+    entete, lot = premier_lot_a_faire(texte)
+    if lot is None:
+        return []
+    i = f"feuille-{app}-{lot['n']}"
+    if i in ETAT.faits:
+        return []                       # jamais le lot suivant à la place de celui-ci (règle ci-dessus)
+    avant = next((e for e in ETAT.file if e.get("id") == i), None)
+    return [{"id": i, "source": "feuille", "app": app, "repo": repo, "lot": lot["n"],
+             "titre": court(f"Lot {lot['n']} : {lot['titre']}", 140),
+             "depuis": (avant or {}).get("depuis") or maintenant_z(), "url": url,
+             "contexte": "### En-tête de FEUILLE_DE_ROUTE.md (branche par défaut)\n\n" + tronquer(entete, 8000)
+             + f"\n\n### Lot {lot['n']} — le seul à réaliser\n\n" + tronquer(lot["texte"], 20000)}]
+
+
 def rafraichir_file() -> None:
     deleguees = apps_deleguees()
     ouvertes: dict[str, set] = {}
+    relais_ouvertes: dict = {}
     items: list[dict] = []
     for app, d in sorted(deleguees.items()):
-        items += source_pr_nuit(app, d["repo"], ouvertes)
+        items += source_pr_nuit(app, d["repo"], ouvertes, relais_ouvertes)
         items += source_decisions(app, d["repo"])
     items += source_propositions(deleguees, ouvertes)
+    occupees = apps_occupees()
+    for app, d in sorted(deleguees.items()):
+        items += source_feuille(app, d["repo"], relais_ouvertes.get(app), occupees)
     vus = set()
     file = []
     for it in items:
@@ -946,15 +1078,41 @@ def prochain() -> dict | None:
 # ─── session de l'agent (I9) ───────────────────────────────────────────────────
 
 def prompt_lire(nom: str) -> str:
-    rep = reglage("RELAIS_DIR_PROMPTS", os.path.join(AUTO, "prompts"))
-    return open(os.path.join(rep, nom), encoding="utf-8").read()
+    """Texte effectif d'un prompt (I7) : RELAIS_DIR_PROMPTS explicite (essais) ; sinon la surcharge
+    <LAB_STATE_DIR>/auto/prompts/<nom> si elle existe et se lit ; sinon le fichier du dépôt.
+    Seuls les noms présents dans le dépôt sont lus (une surcharge ne crée pas de prompt)."""
+    if not NOM_PROMPT_RE.match(nom):
+        raise Echec(f"nom de prompt refusé : {nom}")
+    explicite = reglage("RELAIS_DIR_PROMPTS")
+    if explicite:
+        return open(os.path.join(explicite, nom), encoding="utf-8").read()
+    depot = open(os.path.join(AUTO, "prompts", nom), encoding="utf-8").read()
+    surcharge = os.path.join(SURCHARGES, nom)
+    if os.path.lexists(surcharge):
+        try:
+            texte = outils.lire_sur(surcharge, PROMPT_MAX).decode("utf-8")
+            if texte.strip():
+                return texte
+            log(f"⚠ surcharge vide ignorée : {nom} (texte du dépôt)")
+        except (OSError, ValueError) as e:
+            log(f"⚠ surcharge illisible ignorée : {nom} ({court(str(e), 80)}) — texte du dépôt")
+    return depot
+
+
+def substituer(texte: str, valeurs: dict[str, str]) -> str:
+    """Remplace les seuls marqueurs {{app}} {{depot}} {{element}} {{source}} {{phase}} {{fin}} ; un seul
+    passage (une valeur n'est jamais relue), tout autre motif laissé tel quel."""
+    return MARQUEUR_RE.sub(lambda m: valeurs[m.group(1)], texte)
 
 
 def construire_prompt(el: dict, ctx: dict, phase: str, tests_txt: str = "") -> str:
-    parties = [prompt_lire("relais-commun.md"), prompt_lire(f"relais-{el['source']}.md")]
-    if phase == "correction":
-        parties.append(prompt_lire("relais-correction.md"))
     fin = dt.datetime.now() + dt.timedelta(minutes=reglage_int("RELAIS_SESSION_MIN", 45))
+    valeurs = {"app": el["app"], "depot": ctx["repo"], "element": el["id"], "source": el["source"],
+               "phase": phase, "fin": fin.strftime("%H:%M")}
+    noms = ["relais-commun.md", f"relais-{el['source']}.md"] + (["relais-correction.md"] if phase == "correction" else [])
+    # Consignes seulement : la partie « Données » (non fiable) et les sorties de tests sont ajoutées
+    # APRÈS la substitution et n'y passent jamais.
+    parties = [substituer(prompt_lire(n), valeurs) for n in noms]
     mission = [
         "## Mission (écrite par l'orchestrateur)", "",
         f"- élément : {el['id']} (source : {el['source']})",
@@ -1234,6 +1392,9 @@ def corps_pr(el: dict, ctx: dict, res: dict, url_essai: str | None, corrige: boo
         lignes.append(f"- reprend la PR de nuit #{el['numero']} (ses commits sont inclus) : la fermer si celle-ci est fusionnée")
     if el["source"] == "decision":
         lignes += ["", f"Closes #{el['numero']}"]
+    if el["source"] == "feuille":
+        lignes.append(f"- réalise le lot {el['lot']} de `FEUILLE_DE_ROUTE.md` (et lui seul) ; le relais proposera le lot "
+                      "« à faire » suivant une fois cette PR fusionnée et suivie")
     lignes += ["", "Rien n'est déployé par le relais : la fusion reste humaine, puis le déploiement automatique du moteur.",
                "", f"<!-- relais:{el['id']} -->", "", "🤖 Generated with [Claude Code](https://claude.com/claude-code)"]
     return filtre("\n".join(lignes))[:60000]

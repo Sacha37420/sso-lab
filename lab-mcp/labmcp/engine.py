@@ -42,7 +42,7 @@ from typing import Any
 import anyio
 import httpx
 
-from . import preview, procs, seed as seed_rules, smtp, sqlconsole
+from . import auto as auto_mod, preview, procs, seed as seed_rules, smtp, sqlconsole
 from .auth import RELAIS_CLIENT_ID, Authenticator, Caller
 from .config import Config
 from .errors import LabError
@@ -131,6 +131,7 @@ class Engine:
         self._preview_err: dict[str, str] = {}            # uid → dernière erreur de veille déjà journalisée
         self._preview_targets: dict[str, str] = {}        # job_id → adresse visée (propriétaire ou délégué)
         self._delegations_lock: asyncio.Lock | None = None   # une écriture de .delegations à la fois
+        self.auto = auto_mod.Auto(cfg, self.registry.state_dir)   # tâches de nuit (automatisation-ui)
 
         def job_done(job: Job) -> None:
             audit(job.owner, f"job:{job.kind}", job.app, "ok" if job.state == "succeeded" else "error",
@@ -192,7 +193,7 @@ class Engine:
         except Exception as exc:
             # Message générique : un détail d'exception interne n'a rien à faire chez l'appelant.
             audit(c.label, op, app, "error", f"interne:{type(exc).__name__}", c.entrance)
-            if "smtp" in op or op in ("database_password", "module_install"):
+            if "smtp" in op or op in ("database_password", "module_install", "auto_token_put"):
                 # Opérations qui manipulent un secret : ni message ni trace d'exception au journal.
                 log.error("erreur interne dans %s : %s", op, type(exc).__name__)
             else:
@@ -1947,3 +1948,56 @@ class Engine:
         # dans l'espace d'un autre (ws_authorize) — rien d'autre n'est ouvert ni remis.
         ticket = self.access.ticket("ws", viewer, uid)
         return {"url": f"{self.ws.url(uid)}?ticket={ticket}", "app": ws.app}
+
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # Tâches de nuit (chantier « automatisation-ui », contrat v2, I5) — superutilisateur seul,
+    # entrée web seule. Tout le travail est dans labmcp/auto.py ; ici, la garde d'appelant.
+    # ═════════════════════════════════════════════════════════════════════════
+    async def op_auto(self, c: Caller) -> dict:
+        self._superuser_only(c)
+        return await self.auto.state()
+
+    async def op_auto_journal(self, c: Caller, passage: Any = None, n: Any = None) -> dict:
+        self._superuser_only(c)
+        return await self.auto.journal(passage, n)
+
+    async def op_auto_pause_put(self, c: Caller, reason: Any = None) -> dict:
+        return await self.auto.pause_put(self._superuser_only(c), reason)
+
+    async def op_auto_pause_delete(self, c: Caller) -> dict:
+        self._superuser_only(c)
+        return await self.auto.pause_delete()
+
+    async def op_auto_calendrier_put(self, c: Caller, jours: Any = None) -> dict:
+        return await self.auto.calendrier_put(self._superuser_only(c), jours)
+
+    async def op_auto_calendrier_delete(self, c: Caller) -> dict:
+        self._superuser_only(c)
+        return await self.auto.calendrier_delete()
+
+    async def op_auto_exclus_put(self, c: Caller, apps: Any = None) -> dict:
+        self._superuser_only(c)
+        return await self.auto.exclus_put(apps)
+
+    async def op_auto_rotation_put(self, c: Caller, tache: Any = None, app: Any = None) -> dict:
+        self._superuser_only(c)
+        return await self.auto.rotation_put(tache, app)
+
+    async def op_auto_prompts(self, c: Caller) -> dict:
+        self._superuser_only(c)
+        return await self.auto.prompts()
+
+    async def op_auto_prompt_put(self, c: Caller, nom: Any = None, texte: Any = None) -> dict:
+        return await self.auto.prompt_put(self._superuser_only(c), nom, texte)
+
+    async def op_auto_prompt_delete(self, c: Caller, nom: Any = None) -> dict:
+        self._superuser_only(c)
+        return await self.auto.prompt_delete(nom)
+
+    async def op_auto_token_put(self, c: Caller, cible: Any = None, token: Any = None) -> dict:
+        self._superuser_only(c)
+        return await self.auto.token_put(cible, token)
+
+    async def op_auto_demande_post(self, c: Caller, type: Any = None, tache: Any = None) -> dict:  # noqa: A002
+        return await self.auto.demande_post(self._superuser_only(c), type, tache)

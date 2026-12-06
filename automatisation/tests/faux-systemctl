@@ -1,0 +1,23 @@
+#!/bin/bash
+# Faux « systemctl » des essais (contrat automatisation-ui v1, I3) : n'appelle jamais systemd.
+# État dans $FAUX_SYSTEMCTL_DIR (enabled-<unité>, active-<unité>) ; chaque appel noté dans appels.
+# FAUX_SYSTEMCTL_SANS_SESSION=1 : « --user » sans session (show-environment échoue).
+set -u
+d="${FAUX_SYSTEMCTL_DIR:?}"; mkdir -p "$d"
+echo "$*" >> "$d/appels"
+[[ "${1:-}" == --user ]] || { echo "faux systemctl : --user attendu" >&2; exit 1; }
+shift
+if [[ "${FAUX_SYSTEMCTL_SANS_SESSION:-0}" == 1 ]]; then
+  echo "Failed to connect to bus: No medium found" >&2; exit 1
+fi
+cmd="${1:-}"; shift
+now=0; [[ "${1:-}" == --now ]] && { now=1; shift; }
+case "$cmd" in
+  show-environment) echo "HOME=/faux" ;;
+  daemon-reload) : ;;
+  enable)  for u; do touch "$d/enabled-$u"; (( now )) && touch "$d/active-$u"; done ;;
+  disable) for u; do rm -f "$d/enabled-$u"; (( now )) && rm -f "$d/active-$u"; done ;;
+  is-enabled) [[ -e "$d/enabled-$1" ]] && { echo enabled; exit 0; }; echo disabled; exit 1 ;;
+  is-active)  [[ -e "$d/active-$1" ]] && { echo active; exit 0; }; echo inactive; exit 3 ;;
+  *) echo "faux systemctl : $cmd non simulé" >&2; exit 1 ;;
+esac

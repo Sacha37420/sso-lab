@@ -31,6 +31,8 @@ REVOQUE="Failed to authenticate: OAuth token revoked. Please log in again or con
 
 phase="$(sed -n 's/^- phase : //p' /entree/mission.md)"
 echo "phase=$phase sid=$sid resume=${resume:-} maxt=${maxt:-} scen=$scen user=$(id -u) cwd=$PWD net=$(cat /sys/class/net/eth0/address 2>/dev/null | head -c 2)" >> /home/coder/.faux-appels
+# Prompt reçu (essais des surcharges et marqueurs, contrat automatisation-ui v3, I7).
+printf '%s' "$prompt" > "/home/coder/.prompt-$phase"
 mapfile -t montages < <(sed -n 's/^| [^|]* | \(\/work\/[^ ]*\) | .*/\1/p' /entree/mission.md)
 
 ecrire_sorties() {  # ecrire_sorties <charge> [texte en plus]

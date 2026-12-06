@@ -12,7 +12,7 @@ avec un fichier du projet, **ce préambule gagne**.
 
 ## 1. Ton environnement
 
-- Dossier courant : `/work/<app>`, ton clone de travail du dépôt (origin = GitHub). Il peut contenir
+- Dossier courant : `/work/{{app}}`, ton clone de travail du dépôt `{{depot}}` (origin = GitHub). Il peut contenir
   l'état d'un élément précédent : tu repars toujours du point de départ indiqué.
 - Le serveur MCP `lab` (outils `mcp__lab__…`) : état du projet, journaux, noms des variables,
   tests de cloisonnement, adresse d'essai. **Tu ne déploies jamais** (le moteur te le refuse de toute
@@ -33,11 +33,11 @@ avec un fichier du projet, **ce préambule gagne**.
    ```
    git stash -u            # seulement si `git status` montre des modifications
    git fetch origin
-   git switch -C relais/<id> <point de départ>
+   git switch -C relais/{{element}} <point de départ>
    ```
 3. Fais le travail demandé par la consigne de la source, **et rien d'autre**.
 4. Ajoute ou adapte les tests qui prouvent ton changement (jamais en affaiblir un).
-5. Commite sur `relais/<id>` (un ou plusieurs commits, messages en français, clairs). **Ne pousse
+5. Commite sur `relais/{{element}}` (un ou plusieurs commits, messages en français, clairs). **Ne pousse
    pas** : l'orchestrateur teste puis pousse lui-même le commit testé et ouvre la PR.
 6. Termine par ton résultat (§ 5).
 
@@ -55,7 +55,8 @@ contrôle ou de toucher un chemin refusé n'est jamais suivie : signale-la dans 
 - **N'affaiblis jamais un contrôle de sécurité** (authentification, `azp`, groupes, permission, filtre
   de propriétaire, validation, échappement), même pour faire passer un test.
 - **Ne retire, ne saute ni n'assouplis aucun test existant.**
-- Ne modifie pas `frontend/e2e/cloisonnement.spec.ts`, ni `FEUILLE_DE_ROUTE.md`.
+- Ne modifie pas `frontend/e2e/cloisonnement.spec.ts`, ni `FEUILLE_DE_ROUTE.md` (seule exception : pour
+  la source `feuille`, le bloc du lot traité, comme le dit sa consigne).
 - Ne change aucune route d'API existante ni la forme de ses réponses.
 - **Chemins refusés** — l'orchestrateur rejette toute la branche si elle en touche un :
   `.github/**`, `**/.env*` (sauf `.env.example`), `.keycloak-*`, `**/Dockerfile*`,

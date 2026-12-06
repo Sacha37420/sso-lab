@@ -33,7 +33,11 @@ Contrat : `chantiers/nuit-auto/CONTRAT.md` (v1). Quel prompt à quel moment :
    `bash automatisation/bin/auto.sh etat`.
 5. **Planifier** : `bash automatisation/bin/auto.sh planifier --check` (ne fait rien), puis
    `bash automatisation/bin/auto.sh planifier`. Deux lignes dans la crontab de l'utilisateur
-   (cron, pas systemd : `Linger=no`), aucune autre ligne touchée ; `--retirer` les enlève.
+   (les nuits restent sur cron), aucune autre ligne touchée ; et les deux unités systemd
+   **utilisateur** qui traitent les demandes de lab-admin (voir « Réglages et demandes depuis
+   lab-admin ») — elles demandent une session utilisateur permanente :
+   `sudo loginctl enable-linger sacha`. Sans session, `planifier` le dit et pose quand même la
+   crontab ; `--check` rend alors 1. `--retirer` enlève les deux.
 
 ## Commandes
 
@@ -44,13 +48,78 @@ Contrat : `chantiers/nuit-auto/CONTRAT.md` (v1). Quel prompt à quel moment :
 | `auto.sh verifier` | Contrôle tout ce qui pourrait faire attendre l'utilisateur ; code 0 = rien |
 | `auto.sh etat [--json]` | Derniers passages : statut, phase, PR |
 | `auto.sh planifier [--retirer] [--check]` | Crontab |
-| `auto.sh rotation [<tache> <app>]` | Position de chaque rotation et prochaines apps ; `securite craft-lab` place la position sur `craft-lab` (relue en premier la prochaine nuit de la tâche) |
+| `auto.sh rotation [<tache> <app>] [--json]` | Position de chaque rotation et prochaines apps (non exclues) ; `securite craft-lab` place la position sur `craft-lab` (relue en premier la prochaine nuit de la tâche) ; une app exclue est refusée |
+| `auto.sh reglages --json` | Calendrier effectif, tâches, apps, exclusions, rotations, pause (lu par le moteur) |
+| `auto.sh journal <passage> [n]` | Les n dernières lignes (400 ; 2000 au plus) du journal d'un passage, en JSON |
+| `auto.sh calendrier ecrire <fichier>` · `calendrier depot` | Calendrier réglé depuis lab-admin ; retour à celui du dépôt |
+| `auto.sh exclus ecrire <fichier>` | Apps exclues des rotations |
+| `auto.sh demande` | Traite la demande déposée par lab-admin (lancé par l'unité systemd) |
+| `auto.sh prompts --json` · `prompts ecrire <fichier>` · `prompts depot <nom>` | Prompts : texte effectif, surcharge réglée depuis lab-admin, retour au texte du dépôt |
+
+## Réglages et demandes depuis lab-admin
+
+Page **Automatisation** de lab-admin (superutilisateur), onglet « Nuits ». Le moteur lab-mcp écrit
+des fichiers dans `.lab-state/auto/` et lit les sorties JSON d'`auto.sh` ; il ne lance jamais
+Claude lui-même. Contrat : `chantiers/automatisation-ui/CONTRAT.md` (v3).
+
+- **Pause** — `.lab-state/auto/pause` (`{"by","at","reason"}`). Tant qu'il existe, `lancer` et
+  `rattraper` (cron ou demande) n'ouvrent aucun passage, ne touchent pas la rotation, n'envoient
+  ni email ni alerte, sortent 0 et notent une ligne dans `pause.journal` (100 dernières gardées).
+  Un passage déjà en cours n'est pas interrompu. `verifier` signale la pause sans la compter
+  comme bloquante. Se lève dans lab-admin (ou en supprimant le fichier).
+- **Calendrier réglé** — `.lab-state/auto/calendrier.conf`, même format que `calendrier.conf`,
+  avec un en-tête « écrit depuis lab-admin par <uid> le <date> ». S'il existe, il remplace celui
+  du dépôt **partout** (lancer, rattraper, rotation, verifier) ; « Revenir au calendrier du
+  dépôt » (`auto.sh calendrier depot`) le supprime. `AUTO_CALENDRIER` explicite garde la
+  priorité (essais). Validation : tâche connue (`prompts/<t>.md`, hors `_*`, `*-suite`,
+  `relais-*`), cibles `rotation:N` (1 à 5) ou liste d'apps de la rotation et `_racine`.
+- **Exclusions** — `.lab-state/auto/exclus` (une app par ligne). Une app exclue est sautée dans
+  une rotation comme une app à PR de nuit ouverte (la position passe par-dessus, elle ne compte
+  pas comme relue) ; la liste de rotation elle-même ne change pas, donc les positions
+  enregistrées gardent leur sens. Une liste fixe du calendrier n'est pas filtrée.
+- **Jetons Claude** — déposés par le moteur en écriture seule : `.lab-state/auto/claude-token`
+  (nuits) et `.lab-state/relais/claude-token` (relais), 0600. Jamais relus par l'interface.
+- **Demandes** (« Lancer maintenant », « Rattraper », « Vérifier », « Vérifier le relais ») — le
+  moteur dépose `.lab-state/auto/demande.json` ; l'unité `lab-auto-demande.path` (systemd
+  utilisateur, posée par `planifier`) déclenche `lab-auto-demande.service` → `auto.sh demande`,
+  qui renomme la demande en `demande.en-cours.json` (ce que lab-admin montre « en cours »),
+  l'exécute, puis écrit `demande-resultat.json` (code, 8 Kio de sortie au plus, **filtrée** :
+  aucun secret ni code ANSI). Une demande à la fois (`demande.lock`). Un passage lancé à la main
+  s'arrête au bout de `AUTO_DUREE_MANUELLE` minutes (300), pas à 5 h du lendemain ; si un autre
+  passage tient le verrou, la demande rend 75 au bout de 10 s (`AUTO_DEMANDE_ATTENTE`).
+  « Lancer » prend la date du jour : si la nuit a déjà fait la même tâche ce jour-là, `lancer`
+  refuse (code 1) — c'est « Rattraper » qui reprend un passage du jour non fini.
+- **Prompts réglés** (contrat v3, I7) — `.lab-state/auto/prompts/<nom>.md` (0600, dossier 0700) et
+  `<nom>.md.meta.json` (`by`, `at`). Texte effectif = la surcharge si elle existe, sinon le fichier
+  de `prompts/` ; rien n'est jamais écrit dans `prompts/` depuis l'interface, et aucune tâche ne se
+  crée par surcharge (seuls les noms du dépôt sont admis ; sinon « prompt inconnu : <nom> »).
+  Marqueurs substitués à l'assemblage, liste fermée : `{{tache}}`, `{{date}}`, `{{cibles}}`
+  (séparées par « , »), `{{fin}}` (HH:MM) pour les nuits ; `{{app}}`, `{{depot}}`, `{{element}}`,
+  `{{source}}`, `{{phase}}`, `{{fin}}` pour les `relais-*.md` (validés ici, substitués par
+  `relais.py`). Un marqueur inconnu est refusé à l'écriture ; un texte identique au dépôt supprime
+  la surcharge. `AUTO_DIR_PROMPTS` explicite (essais) ignore les surcharges, sauf
+  `AUTO_PROMPTS_SURCHARGES` explicite.
+- **Dépôt racine** (contrat v3, I8) — la cible `_racine` ne produit **jamais** de branche ni de PR :
+  elle est en rapport seul, et en fin de passage (`fini` ou `refuse`, une fois par passage) une
+  issue « Relecture planifiée <date> — <tache> : constats sur le dépôt racine » est ouverte sur le
+  dépôt racine, étiquette `relecture-planifiée` : constats de `_racine` (resume.json), section
+  « Non corrigé — proposé » et lignes Ⓟ du rapport, diff proposé (60 000 caractères au plus),
+  secrets filtrés. URL dans `etat.json` → `issues`. Un refus de GitHub est noté dans le détail du
+  passage, jamais un échec. Pas d'issue pour un essai.
+- **Ce qui est affiché** (contrat v3, I10) — `reglages --json` rend aussi `planification`
+  (`.lab-state/auto/planification.json`, écrit par `planifier` : lignes cron, fin, fin du
+  rattrapage, durée manuelle, unité des demandes) et `relais` (lu de `relais/relais.conf`, sans les
+  surcharges d'environnement de l'unité). Ni l'un ni l'autre ne se modifie depuis lab-admin.
+- Unités : gabarits `automatisation/systemd/lab-auto-demande.{path,service}`, installés dans
+  `~/.config/systemd/user/` avec les chemins de ce lab. État :
+  `systemctl --user status lab-auto-demande.path` ; journal : `journalctl --user -u lab-auto-demande`.
 
 ## Ce que fait un passage
 
 1. Choisit les cibles (`rotation:N` : les N apps suivantes de la rotation propre à la tâche,
    `.lab-state/auto/rotation-<tache>` ; ou la liste fixe). Rotation = apps du superutilisateur
    qui ont leur propre dépôt GitHub (`lab-mcp`, `lab-media`, sans dépôt propre, n'y sont pas).
+   Le dépôt racine (`_racine`) n'a jamais de PR : rapport et issue seulement (voir plus haut).
    **Une cible qui a déjà une PR de nuit ouverte (branche `auto/…`) est sautée**, en rotation
    comme en liste fixe : la relire sur un `main` où la PR n'est pas fusionnée ne produit que des
    doublons. Si toutes le sont : passage `fini`, « rien à relire », sans Claude. Une erreur de
@@ -122,7 +191,11 @@ locaux, faux lab ; vrais Docker, pare-feu (préfixe d'essai `lwtq`, retiré à l
 
 Réglages surchargeables (essais) : `AUTO_LAB_ROOT`, `AUTO_DIR_PROMPTS`, `AUTO_CALENDRIER`,
 `AUTO_IMAGE`, `AUTO_BRIDGE_PREFIX`, `AUTO_REMOTE_BASE`, `AUTO_GITHUB_API`, `AUTO_EMAIL_DIR`,
-`AUTO_CRONTAB_FILE`, `AUTO_FIN`, `AUTO_FIN_RATTRAPAGE`, `AUTO_MODEL`… (en tête de `lib/commun.sh`).
+`AUTO_CRONTAB_FILE`, `AUTO_SYSTEMD_DIR` et `AUTO_SYSTEMCTL` (unités des demandes : dossier et
+faux `systemctl`, `tests/faux-systemctl`), `AUTO_RELAIS_SH`, `AUTO_FIN`, `AUTO_FIN_RATTRAPAGE`,
+`AUTO_MODEL`… (en tête de `lib/commun.sh`). Les essais « automatisation-ui » (pause, calendrier
+réglé, exclusions, journal, demandes, unités, environnement minimal du conteneur du moteur) sont
+dans la partie `unitaires`, plus un passage réel par demande dans la partie conteneurs.
 
 ## Relais (journée, compte `relais` délégué)
 
@@ -138,6 +211,14 @@ Contrat : `chantiers/relais/CONTRAT.md` (non versionné).
 - Suspendre : créer `.lab-state/relais/suspendu` (lab-admin le fait) — session tuée en < 10 s.
 - Bilan : `bash automatisation/relais/relais.sh verifier`.
 - Réglages : `automatisation/relais/relais.conf` (plage, sessions/jour, durées…).
+- Sources, par priorité : décisions Ⓟ « décidé », PR de nuit ouvertes, constats « proposé » de
+  coût S, puis **le premier lot « à faire » de `FEUILLE_DE_ROUTE.md`** (branche par défaut ;
+  élément `feuille-<app>-<N>`, un lot à la fois par app ; un lot « en cours » ou « livré » n'est
+  jamais pris ; règle exacte en tête de la source feuille dans `relais.py`). L'agent marque le lot
+  dans sa PR ; un lot fermé sans fusion bloque l'app jusqu'à `relais.sh oublier feuille-<app>-<N>`.
+- Prompts : `automatisation/prompts/relais-*.md`, surchargés depuis lab-admin (onglet Prompts,
+  `<état>/auto/prompts/`) ; marqueurs `{{app}} {{depot}} {{element}} {{source}} {{phase}} {{fin}}`,
+  jamais substitués dans les données de l'élément.
 - Pause automatique tant qu'une session Claude du propriétaire est active (transcript de moins
   de 10 min sous `~/.claude/projects` ou l'espace du superutilisateur).
 - Essais sans rien de réel : `bash automatisation/tests/relais/run.sh`.
