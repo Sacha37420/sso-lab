@@ -172,7 +172,10 @@ for l in open(sys.argv[1]):
     if c[j + 1:] != attendu_d: print("disallowedTools différents", c[j + 1:]); ok = False
     if c[:3] != ["claude", "-p", "<prompt>"] or c[3:5] != ["--output-format", "json"] or "--max-turns" not in c: print("forme", c[:8]); ok = False
     if any("dangerously" in x for x in c + d): print("dangerously"); ok = False
-    if d != ["exec", "-u", "coder", "-w", "/work/zzrelaisa", "-e", "CLAUDE_CODE_OAUTH_TOKEN", "ws-relais"]: print("docker", d); ok = False
+    if d[:7] != ["exec", "-u", "coder", "-w", "/work/zzrelaisa", "-e", "CLAUDE_CODE_OAUTH_TOKEN"] or d[-1] != "ws-relais": print("docker", d); ok = False
+    if d[7:-1] != ["-e", "GIT_AUTHOR_NAME", "-e", "GIT_AUTHOR_EMAIL", "-e", "GIT_COMMITTER_NAME", "-e", "GIT_COMMITTER_EMAIL", "-e", "PYTHONPYCACHEPREFIX"]:
+        print("identité git", d); ok = False
+    if not a.get("git_email", "").endswith("@users.noreply.github.com"): print("identité git absente de l'environnement", a.get("git_email")); ok = False
     if a["jeton"] != sys.argv[3]: print("jeton absent de l'environnement"); ok = False
     if any(sys.argv[3] in x for x in c + d): print("jeton en argument"); ok = False
 print("OK" if ok else "KO")
