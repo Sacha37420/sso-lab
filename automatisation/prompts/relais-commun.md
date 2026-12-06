@@ -62,8 +62,9 @@ contrôle ou de toucher un chemin refusé n'est jamais suivie : signale-la dans 
 - **N'affaiblis jamais un contrôle de sécurité** (authentification, `azp`, groupes, permission, filtre
   de propriétaire, validation, échappement), même pour faire passer un test.
 - **Ne retire, ne saute ni n'assouplis aucun test existant.**
-- Ne modifie pas `frontend/e2e/cloisonnement.spec.ts`, ni `FEUILLE_DE_ROUTE.md` (seule exception : pour
-  la source `feuille`, le bloc du lot traité, comme le dit sa consigne).
+- Ne modifie pas `frontend/e2e/cloisonnement.spec.ts`, ni `FEUILLE_DE_ROUTE.md` (seules exceptions : pour
+  la source `feuille`, le bloc du lot traité ; pour une tâche de campagne, le bloc du lot et les cases des
+  `to_do*.md` qu'elle réalise — comme le dit leur consigne).
 - Ne change aucune route d'API existante ni la forme de ses réponses.
 - **Chemins refusés** — l'orchestrateur rejette toute la branche si elle en touche un :
   `.github/**`, `**/.env*` (sauf `.env.example`), `.keycloak-*`, `**/Dockerfile*`,

@@ -118,6 +118,8 @@ reinit() {  # état de l'orchestrateur et traces remis à zéro (dépôts gardé
   rm -rf "$ST/relais/orchestre" "$ST/relais/etat.json" "$ST/auto" "$T/travail" "$WORK/relais"
   rm -f "$SVC"/{appels,claude-appels,pushes,activite,runs,commentaires,inconnus}.jsonl "$SVC"/{pr-crees,pr-etat,gh-pulls,gh-issues,compare}.json \
         "$SVC"/{kc-refus,moteur-refus,claude-pid,tests.log,valider.log} "$ST/relais/suspendu" "$T/claude-sacha"/*.jsonl
+  rm -rf -- "${ST:?}/relais/campagne"                      # campagne (I3)
+  rm -f -- "${SVC:?}/git-ws.jsonl" "${SVC:?}/ws-sh.jsonl" "${SVC:?}/scenario-campagne.json"
   echo ok > "$SVC/scenario"; projets "[$PA,$PB]"
 }
 une_fois() { bash "$RELAIS/relais.sh" une-fois > "$T/sortie.txt" 2>&1; }
@@ -581,6 +583,365 @@ une_fois
 check "fusion + mise en service suivies comme pour les autres sources (« Déployée »)" grep -q '"n": '"$PRN"', "body": "Déployée par le moteur' "$SVC/commentaires.jsonl"
 une_fois
 check "lot 4 marqué livré sur main : le lot 5 est traité ensuite" test "$(J "$SVC/pr-crees.json" "d['Sacha37420/zzrelaisb'][-1]['head']['ref']")" = relais/feuille-zzrelaisb-5
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Campagne (contrat chantiers/relais-campagne v1 : I2, I3, D2–D7)
+# ═════════════════════════════════════════════════════════════════════════════
+RA="$SVC/remotes/Sacha37420/zzrelaisa.git"
+# Branches de PR sur zzrelaisa (en plus de la nuit, #7) : un conflit avec #7, une branche rouge.
+G -C "$T/src-zzrelaisa" switch -qC auto/2026-12-05-conflit main
+echo "# autre correction, incompatible" >> "$T/src-zzrelaisa/backend/views.py"
+G -C "$T/src-zzrelaisa" commit -qam "conflit"; CONFLIT_SHA="$(G -C "$T/src-zzrelaisa" rev-parse HEAD)"
+G -C "$T/src-zzrelaisa" switch -qC auto/2026-12-05-rouge main
+echo "ROUGE" > "$T/src-zzrelaisa/backend/relais.txt"; G -C "$T/src-zzrelaisa" add -A
+G -C "$T/src-zzrelaisa" commit -qm "rouge"; ROUGE_SHA="$(G -C "$T/src-zzrelaisa" rev-parse HEAD)"
+G -C "$T/src-zzrelaisa" push -q "$RA" auto/2026-12-05-conflit auto/2026-12-05-rouge
+G -C "$T/src-zzrelaisa" switch -q main
+
+# Feuille de zzrelaisb entièrement livrée : aucun élément « feuille » ordinaire ne vient brouiller les essais.
+feuille_b "$(printf '# Feuille de route\n\n## Commande de test\n\n`python manage.py test --essai-relais`\n\n## Lot 1 — socle   ·   statut : livré\n')" > /dev/null
+CD="$ST/relais/campagne"
+camp_demande() { mkdir -p "$CD"; printf '%s' "$1" > "$CD/demande.json"; chmod 600 "$CD/demande.json"; }
+camp_simple() {  # camp_simple <budget> [spec json|null]
+  camp_demande "{\"v\":1,\"app\":\"zzrelaisa\",\"budget\":$1,\"by\":\"sacha\",\"at\":\"2026-12-06T18:00:00Z\",\"spec\":${2:-null}}"
+}
+camp_arret() { mkdir -p "$CD"; printf '{"v":1,"mode":"%s","by":"sacha","at":"2026-12-06T18:30:00Z"}' "$1" > "$CD/arret.json"; }
+camp_scen() { printf '%s' "$1" > "$SVC/scenario-campagne.json"; }
+camp() { J "$ST/relais/etat.json" "d['campagne']$1"; }
+camp_term() { [[ "$(J "$ST/relais/etat.json" "(d.get('campagne') or {}).get('terminal')" 2>/dev/null)" == True ]]; }
+jusqu_au_bout() { local i; for i in $(seq 1 "${1:-30}"); do une_fois; camp_term && return 0; done; return 1; }
+pulls_a() {  # pulls_a <numéros…> : PR ouvertes de zzrelaisa (7 nuit, 8 conflit, 12 rouge, 9 brouillon, 10 autre base, 11 fork)
+  python3 - "$SVC/gh-pulls.json" "$NUIT_SHA" "$CONFLIT_SHA" "$ROUGE_SHA" "$@" <<'EOF'
+import json, sys
+f, nuit, conflit, rouge, *nums = sys.argv[1:]
+R = "Sacha37420/zzrelaisa"
+def pr(n, ref, sha, titre, base="main", repo=R, draft=False):
+    return {"number": n, "title": titre, "body": f"corps de la PR {n}", "draft": draft, "created_at": "2026-12-05T03:00:00Z",
+            "html_url": f"https://github.example/{R}/pull/{n}", "base": {"ref": base},
+            "head": {"ref": ref, "sha": sha, "repo": {"full_name": repo}}}
+tout = {7: pr(7, "auto/2026-12-04-securite", nuit, "Relecture de nuit (sécurité)"),
+        8: pr(8, "auto/2026-12-05-conflit", conflit, "Autre correction de views.py"),
+        12: pr(12, "auto/2026-12-05-rouge", rouge, "Branche aux tests rouges"),
+        9: pr(9, "auto/2026-12-04-securite", nuit, "Brouillon", draft=True),
+        10: pr(10, "auto/2026-12-04-securite", nuit, "Vers une autre base", base="dev"),
+        11: pr(11, "auto/2026-12-04-securite", nuit, "Depuis un fork", repo="pirate/zzrelaisa")}
+json.dump({R: [tout[int(n)] for n in nums]}, open(f, "w"), ensure_ascii=False)
+EOF
+}
+I2_PY='
+import json, sys
+d = json.load(open(sys.argv[1])); c = d["campagne"]
+cles = ["id","app","budget","sessions","statut","terminal","depuis","maj","branche","spec","arret_demande","absorbees","taches","tests","essai_url","pr_url","raison"]
+assert list(c) == cles, list(c)
+assert c["statut"] in ("preparation","fusion","inventaire","travail","finale","pr","finie","rien_a_faire","annulee","echec")
+assert c["terminal"] == (c["statut"] in ("finie","rien_a_faire","annulee","echec"))
+assert type(c["budget"]) is int and type(c["sessions"]) is int and type(c["spec"]) is bool and type(c["terminal"]) is bool
+assert c["branche"] == "relais/" + c["id"] and c["id"].startswith("campagne-" + c["app"] + "-") and len(c["id"].rsplit("-",1)[1]) == 12
+assert c["arret_demande"] in (None, "annuler", "terminer")
+assert len(c["taches"]) <= 40 and len(c["absorbees"]) <= 30
+for t in c["taches"]:
+    assert list(t) == ["n","titre","origine","statut"] and len(t["titre"]) <= 160, t
+    assert t["statut"] in ("a_faire","en_cours","faite","echec","non_commencee"), t
+for a in c["absorbees"]:
+    assert list(a) == ["numero","titre","url","statut"] and a["statut"] in ("absorbee","conflit","ecartee") and len(a["titre"]) <= 160, a
+assert c["raison"] is None or len(c["raison"]) <= 200
+assert c["depuis"].endswith("Z") and c["maj"].endswith("Z")
+assert len(open(sys.argv[1], "rb").read()) < 256 * 1024
+print("I2-OK")
+'
+i2() { python3 -c "$I2_PY" "$ST/relais/etat.json" 2>&1 | tail -1 | grep -qx I2-OK; }
+camp_appels() { python3 -c "import json,sys; print(sum(1 for l in open(sys.argv[1]) if json.loads(l).get('campagne')))" "$SVC/claude-appels.jsonl" 2>/dev/null || echo 0; }
+journal() { grep -q "$1" "$ST/relais/orchestre/journal.txt"; }
+SPEC='{"spec_id":"42","fingerprint":"sha256:abc","title":"Carto ZZ","cahier_des_charges_md":"MARQUEUR-CAHIER","lots_md":"## Lot 9 — MARQUEUR-LOTS"}'
+GQ() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
+export -f GQ
+
+# ─────────────────────────────────────────────────────────────────────────────
+section "campagne : demande, fusion (conflit résolu), inventaire, travail, finale, PR unique"
+reinit
+une_fois
+check "etat.json : clé campagne présente et null avant toute campagne" test "$(etat "'campagne' in d and d['campagne'] is None")" = True
+pulls_a 7 8 9 10 11
+rapport 2026-12-04-securite zzrelaisb "- **Filtre B** : 400. Coût S."      # élément ordinaire, doit attendre (D4)
+camp_scen '{"fusion":"resout","inventaire_salit":true,"plan":[{"titre":"Lot 2 — export CSV","origine":"feuille:2","critere":"test_export"},{"titre":"Corriger la liste","origine":"todo:to_do_ui.md","critere":"liste triée"},{"titre":"Tâche qui reste rouge","origine":"../../etc","critere":"x"}],"taches":{"1":"ok","2":"rouge","3":"rouge2"}}'
+camp_simple 15 "$SPEC"
+une_fois
+check "demande.json pris et supprimé" test ! -e "$CD/demande.json"
+check "après le premier pas : mode campagne, statut fusion, spec true, budget 15, 0 session" test "$(etat "(d['mode'], d['campagne']['statut'], d['campagne']['spec'], d['campagne']['budget'], d['campagne']['sessions'], d['campagne']['terminal'])")" = "('campagne', 'fusion', True, 15, 0, False)"
+check "etat.json conforme à I2 (forme exacte) pendant la campagne" i2
+CID="$(camp "['id']")"
+check "spécification écrite dans la maison de l'espace (0600), hors du clone" bash -c 'grep -q MARQUEUR-CAHIER "$1" && grep -q MARQUEUR-LOTS "$1" && [[ $(stat -c %a "$1") == 600 ]] && ! grep -rqs MARQUEUR-CAHIER "$2"' _ "$WORK/relais/.home/.lab/campagne/spec.md" "$WORK/relais/zzrelaisa"
+check "branche de campagne créée depuis la tête de main (git dans le conteneur)" test "$(GQ -C "$WORK/relais/zzrelaisa" rev-parse "relais/$CID")" = "$MAIN_A"
+jusqu_au_bout; rc=$?
+check "campagne menée à son terme (statut finie)" bash -c '[[ $1 == 0 && $2 == finie ]]' _ "$rc" "$(camp "['statut']")"
+check "etat.json conforme à I2 une fois finie" i2
+check "absorbées : #7 et #8 (conflit résolu) ; brouillon, autre base et fork ignorés" test "$(etat "[(a['numero'], a['statut']) for a in d['campagne']['absorbees']]")" = "[(7, 'absorbee'), (8, 'absorbee')]"
+check "tâches : faite, faite (après correction), echec (rouge après correction)" test "$(etat "[t['statut'] for t in d['campagne']['taches']]")" = "['faite', 'faite', 'echec']"
+check "origine hors liste ramenée à « autre », origines feuille/todo gardées" test "$(etat "[t['origine'] for t in d['campagne']['taches']]")" = "['feuille:2', 'todo:to_do_ui.md', 'autre']"
+check "budget : 7 sessions (fusion 1, inventaire 1, tâches 1+2+2)" test "$(camp "['sessions']")" = 7
+check "toute session de la campagne est tracée (7)" test "$(camp_appels)" = 7
+check "une seule PR, depuis relais/<campagne>, vers main" bash -c 'python3 -c "import json,sys; l=json.load(open(sys.argv[1]))[\"Sacha37420/zzrelaisa\"]; assert len(l)==1 and l[0][\"head\"][\"ref\"]==\"relais/\"+sys.argv[2] and l[0][\"base\"]==\"main\"" "$1" "$2"' _ "$SVC/pr-crees.json" "$CID"
+check "un seul push, du dernier vert, vers relais/<campagne>" bash -c '[[ $(wc -l < "$1") == 1 ]] && grep -qF ":refs/heads/relais/$2\"" "$1"' _ "$SVC/pushes.jsonl" "$CID"
+TETE="$(GQ --git-dir="$RA" rev-parse "relais/$CID")"
+check "branche poussée : PR #7 et #8 fusionnées, tâches 1 et 2, pas la 3 (remise au dernier vert)" bash -c '
+GQ --git-dir="$1" merge-base --is-ancestor "$2" "$4" && GQ --git-dir="$1" merge-base --is-ancestor "$3" "$4" &&
+f=$(GQ --git-dir="$1" ls-tree -r --name-only "$4") && grep -qx backend/tache-1.txt <<< "$f" && grep -qx backend/tache-2.txt <<< "$f" && ! grep -qx backend/tache-3.txt <<< "$f"' _ "$RA" "$NUIT_SHA" "$CONFLIT_SHA" "$TETE"
+check "l'inventaire n'a rien laissé (commit défait), la spec n'est pas dans la branche" bash -c 'f=$(GQ --git-dir="$1" ls-tree -r --name-only "$2"); ! grep -q salete <<< "$f" && ! grep -q spec <<< "$f"' _ "$RA" "$TETE"
+check "branche poussée verte : relais.txt ne dit pas ROUGE" bash -c '! GQ --git-dir="$1" show "$2:backend/relais.txt" | grep -q ROUGE' _ "$RA" "$TETE"
+BODY="$(J "$SVC/pr-crees.json" "d['Sacha37420/zzrelaisa'][0]['body']")"
+check "corps de PR (D3.6) : tâches faites / en échec / non commencées" bash -c 'grep -q "## Tâches faites" <<< "$1" && grep -q "Corriger la liste" <<< "$1" && grep -q "## Tâches en échec" <<< "$1" && grep -q "Tâche qui reste rouge" <<< "$1" && grep -q "## Tâches non commencées" <<< "$1"' _ "$BODY"
+check "corps de PR : PR absorbées et consigne « merge commit (pas squash) »" bash -c 'grep -q "#7 Relecture" <<< "$1" && grep -q "#8 Autre" <<< "$1" && grep -qi "merge commit" <<< "$1" && grep -qi "pas _squash_" <<< "$1"' _ "$BODY"
+check "corps de PR : tests, essai, déploiement automatique, marqueur relais" bash -c 'grep -q "backend=ok" <<< "$1" && grep -q "dev-relais" <<< "$1" && grep -q "déploiement automatique : activé" <<< "$1" && grep -qF "<!-- relais:$2 -->" <<< "$1"' _ "$BODY" "$CID"
+check "titre : « [relais] Campagne zzrelaisa : 2 tâche(s), 2 PR absorbée(s) »" test "$(J "$SVC/pr-crees.json" "d['Sacha37420/zzrelaisa'][0]['title']")" = "[relais] Campagne zzrelaisa : 2 tâche(s), 2 PR absorbée(s)"
+check "commentaire « Absorbée dans #N » sur #7 et #8, et sur elles seules" bash -c 'python3 -c "
+import json,sys; l=[json.loads(x) for x in open(sys.argv[1])]; n=int(sys.argv[2])
+a=[c[\"n\"] for c in l if c[\"body\"].startswith(\"Absorbée dans #%d\" % n)]
+assert sorted(a)==[7,8] and len(l)==2, l" "$1" "$2"' _ "$SVC/commentaires.jsonl" "$(J "$SVC/pr-crees.json" "d['Sacha37420/zzrelaisa'][0]['number']")"
+check "etat : pr_url, essai_url, tests renseignés ; mode n'est plus campagne" bash -c 'python3 -c "
+import json,sys; d=json.load(open(sys.argv[1])); c=d[\"campagne\"]
+assert c[\"pr_url\"].startswith(\"https://github.example/\") and c[\"essai_url\"] and c[\"tests\"] and d[\"mode\"]!=\"campagne\", (c, d[\"mode\"])" "$1"' _ "$ST/relais/etat.json"
+check "suivi : la PR de campagne attend sa fusion (en_cours attente_fusion)" test "$(etat "(d['en_cours']['id'], d['en_cours']['etape'])")" = "('$CID', 'attente_fusion')"
+check "D4 : PR de nuit #7/#8 et lot 2 marqués faits par la campagne" bash -c 'python3 -c "
+import json,sys; f=json.load(open(sys.argv[1]))
+assert all(f[k][\"statut\"]==\"campagne\" for k in (\"pr-zzrelaisa-7\",\"pr-zzrelaisa-8\",\"feuille-zzrelaisa-2\")), f" "$1"' _ "$ST/relais/orchestre/faits.json"
+check "D4 : aucun élément ordinaire lancé pendant la campagne (zzrelaisb attend)" bash -c '! grep -q "zzrelaisb/workspace" "$1" && ! grep -q "/work/zzrelaisb" "$2"' _ "$SVC/appels.jsonl" "$SVC/claude-appels.jsonl"
+python3 - "$SVC/claude-appels.jsonl" "$RELAIS/relais.py" > "$T/outils-camp.txt" 2>&1 <<'EOF'
+import json, sys, importlib.util
+spec = importlib.util.spec_from_file_location("r", sys.argv[2]); r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
+n = 0
+for l in open(sys.argv[1]):
+    a = json.loads(l)
+    if not a.get("campagne"):
+        continue
+    n += 1
+    c = a["claude"]; i, j = c.index("--allowedTools"), c.index("--disallowedTools")
+    assert c[i + 1:j] == r.ALLOWED_TOOLS + ["Bash(git merge:*)"], c[i + 1:j]
+    assert c[j + 1:] == r.DISALLOWED_TOOLS and not any("dangerously" in x for x in c + a["argv_docker"])
+    assert a["argv_docker"][-1] == "ws-relais" and a["spec"] and a["prompt_donnees"], a
+assert n == 7 and "Bash(git merge:*)" not in r.ALLOWED_TOOLS
+print("OK")
+EOF
+check "D6 : sessions de campagne = ALLOWED_TOOLS + Bash(git merge:*), interdits inchangés, jamais dangerously" grep -qx OK "$T/outils-camp.txt"
+[[ "$(tail -1 "$T/outils-camp.txt")" == OK ]] || sed 's/^/      /' "$T/outils-camp.txt"
+check "git de la campagne dans le conteneur (coder, /work/zzrelaisa) : fetch, merge --no-ff, checkout -B, hooks neutralisés" bash -c 'python3 -c "
+import json,sys; l=[json.loads(x) for x in open(sys.argv[1])]
+assert all(x[\"u\"]==\"coder\" and x[\"w\"]==\"/work/zzrelaisa\" for x in l)
+s=[\" \".join(x[\"cmd\"]) for x in l]
+assert any(\"fetch -q origin\" in x for x in s) and any(\"merge --no-ff --no-edit\" in x for x in s) and any(\"checkout -q -f -B relais/campagne-\" in x for x in s)
+assert all(\"core.hooksPath=/dev/null\" in x for x in s)" "$1"' _ "$SVC/git-ws.jsonl"
+check "spécification effacée de la maison à la fin, espace fermé" bash -c '[[ ! -e "$1" ]] && grep -q "\"m\": \"DELETE\", \"p\": \"/moteur/projects/zzrelaisa/workspace\"" "$2"' _ "$WORK/relais/.home/.lab/campagne/spec.md" "$SVC/appels.jsonl"
+check "relais.sh etat affiche la campagne" bash -c 'bash "$1" etat | grep -qF "campagne : $2 — finie"' _ "$RELAIS/relais.sh" "$CID"
+check "journal sans jeton ni secret" bash -c '! grep -qE "$1|ghtok-relais|valeur-secrete-de-l-app" "$2"' _ "$CLAUDE_TOK" "$ST/relais/orchestre/journal.txt"
+check "aucune commande docker imprévue" test ! -s "$SVC/inconnus.jsonl"
+une_fois
+check "après la campagne, l'élément ordinaire de zzrelaisb est traité" test "$(J "$SVC/pr-crees.json" "len(d.get('Sacha37420/zzrelaisb', []))" 2>/dev/null)" = 1
+
+# ─────────────────────────────────────────────────────────────────────────────
+section "campagne : conflit non résolu, plan vide"
+reinit
+pulls_a 7 8
+camp_scen '{"fusion":"echoue","plan":[]}'
+camp_simple 15
+jusqu_au_bout
+check "#7 absorbée, #8 en conflit (laissée ouverte), statut finie" test "$(etat "([(a['numero'], a['statut']) for a in d['campagne']['absorbees']], d['campagne']['statut'], d['campagne']['taches'])")" = "([(7, 'absorbee'), (8, 'conflit')], 'finie', [])"
+check "aucune fusion laissée en cours dans le clone" test ! -e "$WORK/relais/zzrelaisa/.git/MERGE_HEAD"
+check "2 sessions (fusion ratée, inventaire)" test "$(camp "['sessions']")" = 2
+check "commentaire sur #7 seulement ; #8 citée « conflit non résolu » dans la PR" bash -c 'python3 -c "
+import json,sys; l=[json.loads(x) for x in open(sys.argv[1])]; assert [c[\"n\"] for c in l]==[7], l
+b=json.load(open(sys.argv[2]))[\"Sacha37420/zzrelaisa\"][0][\"body\"]; assert \"#8 Autre correction de views.py — conflit non résolu\" in b" "$1" "$2"' _ "$SVC/commentaires.jsonl" "$SVC/pr-crees.json"
+check "branche poussée : #7 incluse, #8 non" bash -c 't=$(GQ --git-dir="$1" rev-parse "relais/$4"); GQ --git-dir="$1" merge-base --is-ancestor "$2" "$t" && ! GQ --git-dir="$1" merge-base --is-ancestor "$3" "$t"' _ "$RA" "$NUIT_SHA" "$CONFLIT_SHA" "$(camp "['id']")"
+
+section "campagne : fusion rouge, correction rouge ⇒ PR écartées ; plan vide ⇒ rien_a_faire"
+reinit
+pulls_a 7 12
+camp_scen '{"correction_fusion":"rouge","plan":[]}'
+camp_simple 15
+jusqu_au_bout
+check "#7 et #12 écartées, statut rien_a_faire" test "$(etat "([(a['numero'], a['statut']) for a in d['campagne']['absorbees']], d['campagne']['statut'])")" = "([(7, 'ecartee'), (12, 'ecartee')], 'rien_a_faire')"
+check "correction de fusion jouée (phase correction, sortie des tests fournie) : 2 sessions" bash -c '[[ $2 == 2 ]] && grep -q "\"phase\": \"correction\".*\"prompt_tests\": true" "$1"' _ "$SVC/claude-appels.jsonl" "$(camp "['sessions']")"
+check "rien poussé, aucune PR, aucun commentaire" bash -c '[[ ! -f "$1" && ! -f "$2" && ! -f "$3" ]]' _ "$SVC/pushes.jsonl" "$SVC/pr-crees.json" "$SVC/commentaires.jsonl"
+check "espace fermé" grep -q '"m": "DELETE", "p": "/moteur/projects/zzrelaisa/workspace"' "$SVC/appels.jsonl"
+
+section "campagne : fusion rouge, correction verte ⇒ PR absorbées"
+reinit
+pulls_a 7 12
+camp_scen '{"correction_fusion":"vert","plan":[]}'
+camp_simple 15
+jusqu_au_bout
+check "#7 et #12 absorbées, PR ouverte" test "$(etat "([a['statut'] for a in d['campagne']['absorbees']], d['campagne']['statut'])")" = "(['absorbee', 'absorbee'], 'finie')"
+
+# ─────────────────────────────────────────────────────────────────────────────
+section "campagne : budget épuisé ⇒ finale avec ce qui est fait ; hors limite du jour et hors plage"
+reinit
+camp_scen '{"plan":[{"titre":"T1","origine":"autre","critere":"c"},{"titre":"T2","origine":"cahier","critere":"c"},{"titre":"T3","origine":"spec","critere":"c"},{"titre":"T4","origine":"pr:7","critere":"c"}]}'
+camp_simple 3
+export RELAIS_LIMITE_JOUR=0 RELAIS_PLAGE=00:00-00:00
+jusqu_au_bout; rc=$?
+export RELAIS_LIMITE_JOUR=50 RELAIS_PLAGE=00:00-24:00
+check "limite du jour à 0 et hors plage : la campagne tourne quand même jusqu'au bout" test "$rc" = 0
+check "3 sessions sur 3 : inventaire, T1, T2 ; T3 et T4 non commencées" test "$(etat "(d['campagne']['sessions'], [t['statut'] for t in d['campagne']['taches']], d['campagne']['statut'])")" = "(3, ['faite', 'faite', 'non_commencee', 'non_commencee'], 'finie')"
+check "origine « spec » sans spécification ramenée à « autre » ; pr:7 et cahier gardés" test "$(etat "[t['origine'] for t in d['campagne']['taches']]")" = "['autre', 'cahier', 'autre', 'pr:7']"
+check "les sessions de campagne ne comptent pas dans la limite du jour" test "$(etat "d['faits_aujourdhui']")" = 0
+check "PR : T3 et T4 dans « non commencées », note « budget épuisé »" bash -c 'python3 -c "import json,sys; b=json.load(open(sys.argv[1]))[\"Sacha37420/zzrelaisa\"][0][\"body\"]; n=b.split(\"## Tâches non commencées\")[1].split(\"##\")[0]; assert \"T3\" in n and \"T4\" in n and \"budget épuisé\" in b" "$1"' _ "$SVC/pr-crees.json"
+
+section "campagne : plan vide et aucune PR ⇒ rien_a_faire"
+reinit
+camp_scen '{"plan":[]}'
+camp_simple 5
+jusqu_au_bout
+check "rien_a_faire, 1 session (inventaire), rien poussé, aucune PR" bash -c '[[ $1 == "(%rien_a_faire%, 1)" && ! -f "$2" && ! -f "$3" ]]' _ "$(etat "(d['campagne']['statut'], d['campagne']['sessions'])" | tr "'" %)" "$SVC/pushes.jsonl" "$SVC/pr-crees.json"
+
+section "campagne : inventaire illisible ⇒ finale (ce qui est fusionné part quand même)"
+reinit
+pulls_a 7
+camp_scen '{"inventaire":"illisible"}'
+camp_simple 5
+jusqu_au_bout
+check "PR ouverte avec #7, note « inventaire sans plan lisible »" bash -c '[[ $1 == finie ]] && python3 -c "import json,sys; b=json.load(open(sys.argv[1]))[\"Sacha37420/zzrelaisa\"][0][\"body\"]; assert \"inventaire sans plan lisible\" in b" "$2"' _ "$(camp "['statut']")" "$SVC/pr-crees.json"
+
+section "campagne : tâches « déjà faite », « impossible », « aucun commit »"
+reinit
+camp_scen '{"plan":[{"titre":"A","origine":"autre","critere":"c"},{"titre":"B","origine":"autre","critere":"c"},{"titre":"C","origine":"autre","critere":"c"},{"titre":"D","origine":"autre","critere":"c"}],"taches":{"1":"rien","2":"impossible","3":"aucun","4":"ok"}}'
+camp_simple 10
+jusqu_au_bout
+check "faite (déjà faite), echec, echec, faite ; 5 sessions" test "$(etat "(d['campagne']['sessions'], [t['statut'] for t in d['campagne']['taches']])")" = "(5, ['faite', 'echec', 'echec', 'faite'])"
+
+# ─────────────────────────────────────────────────────────────────────────────
+section "campagne : « terminer » entre deux tâches"
+reinit
+camp_scen '{"plan":[{"titre":"A","origine":"autre","critere":"c"},{"titre":"B","origine":"autre","critere":"c"},{"titre":"C","origine":"autre","critere":"c"}]}'
+camp_simple 10
+une_fois; une_fois; une_fois; une_fois        # préparation, fusion, inventaire, tâche 1
+check "après 4 pas : tâche 1 faite, statut travail" test "$(etat "(d['campagne']['statut'], [t['statut'] for t in d['campagne']['taches']])")" = "('travail', ['faite', 'a_faire', 'a_faire'])"
+camp_arret terminer
+une_fois
+check "arret.json lu et supprimé ; arret_demande terminer ; tâches 2 et 3 non commencées ; phase finale" bash -c '[[ ! -e "$1" && $2 == "(%terminer%, %finale%, [%faite%, %non_commencee%, %non_commencee%])" ]]' _ "$CD/arret.json" "$(etat "(d['campagne']['arret_demande'], d['campagne']['statut'], [t['statut'] for t in d['campagne']['taches']])" | tr "'" %)"
+jusqu_au_bout
+check "PR unique avec ce qui est fait (statut finie, 2 sessions, un push)" bash -c '[[ $1 == "(%finie%, 2)" && $(wc -l < "$2") == 1 && ! -e "$3" ]]' _ "$(etat "(d['campagne']['statut'], d['campagne']['sessions'])" | tr "'" %)" "$SVC/pushes.jsonl" "$CD/arret.json"
+
+section "campagne : « terminer » pendant une session (elle va à son terme)"
+reinit
+camp_scen '{"plan":[{"titre":"A","origine":"autre","critere":"c"},{"titre":"B","origine":"autre","critere":"c"}],"taches":{"1":"lent3"}}'
+camp_simple 10
+bash "$RELAIS/relais.sh" tourner > "$T/demon.txt" 2>&1 & DPID=$!
+for _ in $(seq 1 100); do grep -q '"tache": "1"' "$SVC/claude-appels.jsonl" 2>/dev/null && break; sleep 0.2; done
+camp_arret terminer
+VU=""
+for _ in $(seq 1 30); do VU="$(etat "(d['campagne']['arret_demande'], d['campagne']['taches'][0]['statut'])" 2>/dev/null)"; [[ "$VU" == "('terminer', 'en_cours')" ]] && break; sleep 0.2; done
+check "arrêt « terminer » pris en compte pendant la session (tâche 1 encore en cours)" test "$VU" = "('terminer', 'en_cours')"
+for _ in $(seq 1 150); do camp_term && break; sleep 0.2; done
+kill "$DPID"; wait "$DPID" 2>/dev/null; DPID=""
+check "la session est allée à son terme : tâche 1 faite, tâche 2 non commencée, PR" test "$(etat "(d['campagne']['statut'], [t['statut'] for t in d['campagne']['taches']])")" = "('finie', ['faite', 'non_commencee'])"
+
+section "campagne : « annuler » pendant une session — tuée en moins de 10 s, rien poussé"
+reinit
+camp_scen '{"plan":[{"titre":"A","origine":"autre","critere":"c"}],"taches":{"1":"lent"}}'
+camp_simple 10 "$SPEC"
+bash "$RELAIS/relais.sh" tourner > "$T/demon.txt" 2>&1 & DPID=$!
+for _ in $(seq 1 100); do [[ -s "$SVC/claude-pid" ]] && break; sleep 0.2; done
+CPID="$(cut -d' ' -f1 "$SVC/claude-pid" 2>/dev/null)"
+check "session lancée" kill -0 "${CPID:-999999}"
+T0="$(date +%s.%N)"; camp_arret annuler
+for _ in $(seq 1 100); do kill -0 "${CPID:-999999}" 2>/dev/null || break; sleep 0.1; done
+DT="$(python3 -c "import time,sys; print(round(time.time()-float(sys.argv[1]),1))" "$T0")"
+check "processus de la session tué en ${DT} s (< 10 s)" bash -c '! kill -0 "$1" 2>/dev/null && python3 -c "import sys; assert float(sys.argv[1]) < 10" "$2"' _ "${CPID:-999999}" "$DT"
+for _ in $(seq 1 50); do camp_term && break; sleep 0.2; done
+kill "$DPID"; wait "$DPID" 2>/dev/null; DPID=""; rm -f -- "${SVC:?}/claude-pid"
+check "statut annulee, arret_demande annuler, tâche non commencée" test "$(etat "(d['campagne']['statut'], d['campagne']['arret_demande'], d['campagne']['taches'][0]['statut'])")" = "('annulee', 'annuler', 'non_commencee')"
+check "rien poussé, aucune PR, arret.json supprimé" bash -c '[[ ! -f "$1" && ! -f "$2" && ! -e "$3" ]]' _ "$SVC/pushes.jsonl" "$SVC/pr-crees.json" "$CD/arret.json"
+check "espace fermé, spécification effacée" bash -c 'grep -q "\"m\": \"DELETE\", \"p\": \"/moteur/projects/zzrelaisa/workspace\"" "$1" && [[ ! -e "$2" ]]' _ "$SVC/appels.jsonl" "$WORK/relais/.home/.lab/campagne/spec.md"
+check "etat.json conforme à I2 après annulation" i2
+
+section "campagne : suspension du relais pendant une session"
+reinit
+camp_scen '{"plan":[{"titre":"A","origine":"autre","critere":"c"}],"taches":{"1":"lent"}}'
+camp_simple 10
+bash "$RELAIS/relais.sh" tourner > "$T/demon.txt" 2>&1 & DPID=$!
+for _ in $(seq 1 100); do [[ -s "$SVC/claude-pid" ]] && break; sleep 0.2; done
+CPID="$(cut -d' ' -f1 "$SVC/claude-pid" 2>/dev/null)"
+T0="$(date +%s.%N)"
+printf '{"by": "sacha", "at": "2026-12-06T12:00:00Z", "reason": "essai campagne"}\n' > "$ST/relais/suspendu"
+for _ in $(seq 1 100); do kill -0 "${CPID:-999999}" 2>/dev/null || break; sleep 0.1; done
+check "session tuée" bash -c '! kill -0 "$1" 2>/dev/null' _ "${CPID:-999999}"
+for _ in $(seq 1 50); do camp_term && break; sleep 0.2; done
+sleep 2
+kill "$DPID"; wait "$DPID" 2>/dev/null; DPID=""; rm -f -- "${SVC:?}/claude-pid"
+check "statut annulee, raison « suspension »" test "$(etat "(d['campagne']['statut'], 'suspension' in d['campagne']['raison'])")" = "('annulee', True)"
+check "rien poussé, aucune PR, aucun appel au moteur après la suspension" bash -c '[[ ! -f "$1" && ! -f "$2" ]] && python3 -c "
+import json,sys; t0=float(sys.argv[2]); l=[json.loads(x) for x in open(sys.argv[1])]
+assert not [x for x in l if x[\"p\"].startswith(\"/moteur\") and x[\"t\"] > t0 + 0.5]" "$3" "$4"' _ "$SVC/pushes.jsonl" "$SVC/pr-crees.json" "$SVC/appels.jsonl" "$T0"
+rm -f -- "${ST:?}/relais/suspendu"
+
+# ─────────────────────────────────────────────────────────────────────────────
+section "campagne : interruptions (limite d'usage, session du propriétaire) puis reprise au même point"
+reinit
+camp_scen '{"plan":[{"titre":"A","origine":"autre","critere":"c"}],"taches":{"1":"limite"}}'
+camp_simple 10
+une_fois; une_fois; une_fois; une_fois        # préparation, fusion, inventaire, tâche 1 (limite)
+check "limite d'usage : tâche 1 remise à faire, campagne non terminale, session comptée (2)" test "$(etat "(d['campagne']['statut'], d['campagne']['terminal'], d['campagne']['taches'][0]['statut'], d['campagne']['sessions'])")" = "('travail', False, 'a_faire', 2)"
+check "journal : campagne interrompue (limite d'usage)" journal "interrompue : limite d'usage"
+mkdir -p "$T/claude-sacha/-home-sacha-dev"; echo '{}' > "$T/claude-sacha/-home-sacha-dev/s.jsonl"
+N1="$(camp_appels)"
+une_fois
+check "session du propriétaire active : mode pause, aucun pas (aucune session)" bash -c '[[ $1 == "(%pause%, True)" && $2 == $3 ]]' _ "$(etat "(d['mode'], 'propriétaire' in d['raison_mode'])" | tr "'" %)" "$N1" "$(camp_appels)"
+touch -d '-20 min' "$T/claude-sacha/-home-sacha-dev/s.jsonl"
+camp_scen '{"plan":[{"titre":"A","origine":"autre","critere":"c"}],"taches":{"1":"ok"}}'
+jusqu_au_bout
+check "reprise : tâche 1 faite, PR ouverte, 3 sessions" test "$(etat "(d['campagne']['statut'], d['campagne']['taches'][0]['statut'], d['campagne']['sessions'])")" = "('finie', 'faite', 3)"
+
+section "campagne : délégation retirée, jeton Claude refusé ⇒ echec"
+reinit
+camp_scen '{"plan":[]}'
+camp_simple 10
+une_fois
+projets "[$PB]"
+une_fois
+check "délégation retirée : statut echec, raison « délégation retirée »" test "$(etat "(d['campagne']['statut'], d['campagne']['raison'])")" = "('echec', 'délégation retirée')"
+reinit
+camp_scen '{"plan":[{"titre":"A","origine":"autre","critere":"c"}],"taches":{"1":"authko"}}'
+camp_simple 10
+jusqu_au_bout
+check "jeton Claude refusé : statut echec, mode auth, rien poussé" bash -c '[[ $1 == "(%echec%, %auth%)" && ! -f "$2" ]]' _ "$(etat "(d['campagne']['statut'], d['mode'])" | tr "'" %)" "$SVC/pushes.jsonl"
+
+# ─────────────────────────────────────────────────────────────────────────────
+section "campagne : demandes et arrêts invalides (I3 revalidé)"
+reinit
+refuse_demande() {  # refuse_demande <libellé> <json> <motif du journal>
+  camp_demande "$2"; une_fois
+  if [[ ! -e "$CD/demande.json" ]] && [[ "$(etat "d['campagne']")" == None ]] && grep -qF "$3" "$ST/relais/orchestre/journal.txt" \
+     && ! grep -q workspace "$SVC/appels.jsonl" 2>/dev/null; then ok "demande refusée et supprimée, journal : $1"; else ko "demande refusée et supprimée, journal : $1"; fi
+}
+D0='"v":1,"by":"sacha","at":"2026-12-06T18:00:00Z"'
+refuse_demande "app non déléguée" "{$D0,\"app\":\"zzautre\",\"budget\":5,\"spec\":null}" "n'est pas délégué au relais"
+refuse_demande "budget 0" "{$D0,\"app\":\"zzrelaisa\",\"budget\":0,\"spec\":null}" "budget hors de 1..40"
+refuse_demande "budget 41" "{$D0,\"app\":\"zzrelaisa\",\"budget\":41,\"spec\":null}" "budget hors de 1..40"
+refuse_demande "budget chaîne" "{$D0,\"app\":\"zzrelaisa\",\"budget\":\"5\",\"spec\":null}" "budget hors de 1..40"
+refuse_demande "budget booléen" "{$D0,\"app\":\"zzrelaisa\",\"budget\":true,\"spec\":null}" "budget hors de 1..40"
+refuse_demande "clé en trop" "{$D0,\"app\":\"zzrelaisa\",\"budget\":5,\"spec\":null,\"x\":1}" "clés manquantes ou inattendues"
+refuse_demande "app mal formée" "{$D0,\"app\":\"../x\",\"budget\":5,\"spec\":null}" "nom d'app invalide"
+refuse_demande "spécification sans lots_md" "{$D0,\"app\":\"zzrelaisa\",\"budget\":5,\"spec\":{\"spec_id\":\"1\",\"fingerprint\":\"f\",\"title\":\"t\",\"cahier_des_charges_md\":\"c\"}}" "spécification mal formée"
+refuse_demande "spécification trop grande (> 512 Kio)" "$(python3 -c 'import json; print(json.dumps({"v":1,"by":"sacha","at":"2026-12-06T18:00:00Z","app":"zzrelaisa","budget":5,"spec":{"spec_id":"1","fingerprint":"f","title":"t","cahier_des_charges_md":"é"*200000,"lots_md":"x"*200000}}))')" "trop grande"
+refuse_demande "JSON illisible" '{"v":1,' "objet JSON attendu"
+camp_arret annuler; une_fois
+check "arret.json sans campagne : supprimé, journal" bash -c '[[ ! -e "$1" ]] && grep -q "aucune campagne en cours" "$2"' _ "$CD/arret.json" "$ST/relais/orchestre/journal.txt"
+camp_scen '{"plan":[]}'; camp_simple 5; une_fois
+printf '{"v":1,"mode":"tout-casser","by":"sacha","at":"x"}' > "$CD/arret.json"; une_fois
+check "arret.json invalide pendant une campagne : supprimé, journal, campagne poursuivie" bash -c '[[ ! -e "$1" && $3 == None ]] && grep -q "arret.json invalide" "$2"' _ "$CD/arret.json" "$ST/relais/orchestre/journal.txt" "$(camp "['arret_demande']")"
+camp_simple 5; une_fois
+check "seconde demande pendant une campagne : laissée en attente (pas prise)" test -e "$CD/demande.json"
+jusqu_au_bout; une_fois
+check "… puis prise une fois la première terminée" bash -c '[[ ! -e "$1" && $2 == False ]]' _ "$CD/demande.json" "$(camp "['terminal']")"
+
+section "campagne : tailles bornées dans etat.json (I2)"
+reinit
+python3 - "$SVC/scenario-campagne.json" <<'EOF'
+import json, sys
+json.dump({"plan": [{"titre": f"Tâche {i} " + "x" * 300, "origine": "autre", "critere": "c"} for i in range(45)]}, open(sys.argv[1], "w"))
+EOF
+camp_simple 1
+jusqu_au_bout
+check "plan de 45 tâches ⇒ 40 publiées, titres ≤ 160, toutes non commencées (budget 1)" test "$(etat "(len(d['campagne']['taches']), max(len(t['titre']) for t in d['campagne']['taches']), sorted({t['statut'] for t in d['campagne']['taches']}), d['campagne']['statut'])")" = "(40, 160, ['non_commencee'], 'rien_a_faire')"
+check "etat.json conforme à I2 (tailles)" i2
 
 # ─────────────────────────────────────────────────────────────────────────────
 section "connexion.sh (flux device, I8)"

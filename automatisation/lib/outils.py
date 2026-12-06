@@ -1306,8 +1306,9 @@ MARQUEURS = {
     "nuits": [("tache", "nom de la tâche"), ("date", "date du passage (AAAA-MM-JJ)"),
               ("cibles", "cibles du passage, séparées par « , »"), ("fin", "heure de fin impérative (HH:MM)")],
     "relais": [("app", "projet délégué"), ("depot", "dépôt GitHub (Propriétaire/nom)"),
-               ("element", "id de l'élément"), ("source", "decision|pr_nuit|propose|feuille"),
-               ("phase", "principale|correction"), ("fin", "heure de fin impérative (HH:MM)")],
+               ("element", "id de l'élément (ou de la campagne)"), ("source", "decision|pr_nuit|propose|feuille|campagne"),
+               ("phase", "principale|correction (campagne : fusion|inventaire|travail|correction)"),
+               ("fin", "heure de fin impérative (HH:MM)")],
 }
 MARQUEUR_RE = re.compile(r"\{\{([^{}]*)\}\}")
 PROMPT_NOM_RE = re.compile(r"^[a-z0-9_][a-z0-9_-]{0,40}\.md$")

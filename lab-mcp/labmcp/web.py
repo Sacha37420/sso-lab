@@ -18,7 +18,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from .auth import Caller
-from .engine import Engine
+from .engine import Engine, audit
 from .errors import LabError
 
 MAX_BODY = 256 * 1024
@@ -29,6 +29,9 @@ MAX_BODY_CREATE = 20 * 1024 * 1024
 # (automatisation-ui v3, I7) un prompt fait jusqu'à 60 000 caractères, soit jusqu'à 12 octets chacun une fois
 # échappés en JSON : 720 000 octets ; sa taille réelle est jugée par auto.sh.
 MAX_BODY_PROMPT = 1024 * 1024
+# (relais-campagne v1, I1) la spec porte jusqu'à 512 Kio de texte UTF-8 ; échappé en JSON, un octet de contrôle
+# devient « \u0001 » (6 octets) : 3 Mio au pire, plus les petits champs. Sa taille réelle est jugée par le moteur.
+MAX_BODY_CAMPAIGN = 4 * 1024 * 1024
 
 
 def error_response(exc: LabError) -> JSONResponse:
@@ -191,6 +194,36 @@ def routes(engine: Engine) -> list[Route]:
     async def relais_resume(r, c): return await call("relais_resume", c)
     async def relais_observe(r, c): return await call("relais_observe", c)
 
+    # (relais-campagne, contrat v1, I1) — superutilisateur seul ; aucun outil MCP. Le contrat veut une ligne
+    # d'audit pour chaque appel ET chaque refus : un corps illisible (refusé avant `Engine.call`) en a une aussi.
+    async def campaign_handler(request: Request, op: str, limit: int, args, ok_status: int) -> Response:
+        caller = request.scope.get("lab.caller")
+        try:
+            if not isinstance(caller, Caller):
+                raise LabError("unauthorized", "Jeton requis.")
+            if not caller.is_superuser:      # 403 AVANT de lire le corps (le moteur refait la garde, et l'audite)
+                return JSONResponse(await call(op, caller))
+            try:
+                d = await body(request, limit)
+            except LabError as exc:
+                audit(caller.label, op, "", "refused", f"{exc.code} : {exc.detail}", caller.entrance)
+                raise
+            return JSONResponse(await call(op, caller, **args(d)), status_code=ok_status)
+        except LabError as exc:
+            return error_response(exc)
+
+    def campaign_args(d: dict) -> dict:
+        budget = {"budget": d["budget"]} if "budget" in d else {}    # absent ⇒ défaut 15 ; null ⇒ refusé
+        return {"app": d.get("app"), "spec": d.get("spec"), **budget}
+
+    async def relais_campaign(request: Request) -> Response:
+        """Rend 202 : la demande est déposée, l'orchestrateur la prendra (I3)."""
+        return await campaign_handler(request, "relais_campaign", MAX_BODY_CAMPAIGN, campaign_args, 202)
+
+    async def relais_campaign_stop(request: Request) -> Response:
+        return await campaign_handler(request, "relais_campaign_stop", MAX_BODY,
+                                      lambda d: {"mode": d.get("mode")}, 200)
+
     # (automatisation-ui, contrat v2, I5) — superutilisateur seul ; aucun outil MCP.
     async def auto_state(r, c): return await call("auto", c)
     async def auto_journal(r, c):
@@ -301,6 +334,8 @@ def routes(engine: Engine) -> list[Route]:
         R("/delegations/{app}/{uid}", delegation_put, "PUT"), R("/delegations/{app}/{uid}", delegation_delete, "DELETE"),
         R("/relais", relais, "GET"), R("/relais/stop", relais_stop, "POST"),
         R("/relais/resume", relais_resume, "POST"), R("/relais/observe", relais_observe, "POST"),
+        Route(P + "/relais/campaign", relais_campaign, methods=["POST"]),
+        Route(P + "/relais/campaign/stop", relais_campaign_stop, methods=["POST"]),
         R("/auto", auto_state, "GET"), R("/auto/passages/{passage}/journal", auto_journal, "GET"),
         R("/auto/pause", auto_pause_put, "PUT"), R("/auto/pause", auto_pause_delete, "DELETE"),
         R("/auto/calendrier", auto_calendrier_put, "PUT"), R("/auto/calendrier", auto_calendrier_delete, "DELETE"),

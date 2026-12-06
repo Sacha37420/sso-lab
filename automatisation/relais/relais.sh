@@ -9,6 +9,9 @@
 #   bash automatisation/relais/relais.sh oublier <id>     un élément fait pourra revenir dans la file
 #   bash automatisation/relais/relais.sh connexion [--check]   = connexion.sh
 #
+# Campagne (une app, un budget de sessions, une PR unique) : lancée et arrêtée depuis lab-admin
+# (moteur → <état>/relais/campagne/{demande,arret}.json), menée par « tourner » ; « etat » l'affiche.
+#
 # Mode d'emploi : automatisation/README.md, section « Relais ». Réglages : relais.conf (surchargés par
 # l'environnement). Aucune IA dans les décisions : tout est dans relais.py.
 # ─────────────────────────────────────────────────────────────────────────────
