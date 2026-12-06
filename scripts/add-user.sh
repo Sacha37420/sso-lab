@@ -91,15 +91,23 @@ else
   KEYCLOAK_URL="http://localhost:${KC_PORT}"
 fi
 
-TOKEN_RESPONSE=$(curl -sf \
-  --data-urlencode "client_id=admin-cli" \
-  --data-urlencode "username=$ADMIN_USER" \
-  --data-urlencode "password=$ADMIN_PASS" \
-  --data-urlencode "grant_type=password" \
-  "$KEYCLOAK_URL/realms/master/protocol/openid-connect/token") \
-  || err "Impossible de joindre Keycloak sur $KEYCLOAK_URL"
-ACCESS_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r '.access_token // empty')
-[[ -n "$ACCESS_TOKEN" ]] || err "Authentification échouée. Vérifiez KEYCLOAK_ADMIN_PASSWORD."
+# Jeton d'administration du realm master : il ne vit que 60 s, alors que le script pose
+# ses questions entre deux appels. Redemandé juste avant CHAQUE appel à Keycloak (kc_login) :
+# un jeton expiré faisait échouer en silence la liste des groupes (« Aucun groupe trouvé ») et,
+# pire, la recherche d'un compte existant (curl -sf → vide → « n'existe pas »).
+kc_login() {
+  local resp
+  resp=$(curl -sf \
+    --data-urlencode "client_id=admin-cli" \
+    --data-urlencode "username=$ADMIN_USER" \
+    --data-urlencode "password=$ADMIN_PASS" \
+    --data-urlencode "grant_type=password" \
+    "$KEYCLOAK_URL/realms/master/protocol/openid-connect/token") \
+    || err "Impossible de joindre Keycloak sur $KEYCLOAK_URL"
+  ACCESS_TOKEN=$(echo "$resp" | jq -r '.access_token // empty')
+  [[ -n "$ACCESS_TOKEN" ]] || err "Authentification échouée. Vérifiez KEYCLOAK_ADMIN_PASSWORD."
+}
+kc_login
 ok "Connecté."
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -112,6 +120,7 @@ echo -e "${BOLD}╚════════════════════�
 read -rp "Nom d'utilisateur (uid, ex: julien) : " USERNAME
 [[ "$USERNAME" =~ ^[a-zA-Z0-9_-]+$ ]] || err "Nom d'utilisateur invalide (alphanumérique, tirets, underscores)."
 
+kc_login
 EXISTING_UID=$(curl -sf -H "Authorization: Bearer $ACCESS_TOKEN" \
   "$KEYCLOAK_URL/admin/realms/$REALM/users?username=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))" "$USERNAME")&exact=true" \
   | jq -r '.[0].username // empty')
@@ -126,6 +135,7 @@ read -rp "Nom de famille : " LAST_NAME
 read -rp "Email : " EMAIL
 [[ "$EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || err "Email invalide."
 
+kc_login
 EXISTING_EMAIL=$(curl -sf -H "Authorization: Bearer $ACCESS_TOKEN" \
   "$KEYCLOAK_URL/admin/realms/$REALM/users?email=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))" "$EMAIL")&exact=true" \
   | jq -r '.[0].username // empty')
@@ -182,6 +192,7 @@ done
 # ══════════════════════════════════════════════════════════════════════════════
 step "Groupes disponibles"
 
+kc_login
 ALL_GROUPS_JSON=$(curl -sf -H "Authorization: Bearer $ACCESS_TOKEN" \
   "$KEYCLOAK_URL/admin/realms/$REALM/groups?max=200")
 mapfile -t GROUP_NAMES < <(echo "$ALL_GROUPS_JSON" | jq -r '.[].name' | sort)
@@ -236,6 +247,8 @@ fi
 echo ""
 read -rp "Créer ce compte ? [o/N] " CONFIRM
 [[ "$CONFIRM" =~ ^[oOyY]$ ]] || { echo "Annulé."; exit 0; }
+# Les appels de création qui suivent s'enchaînent en quelques secondes : un jeton neuf suffit.
+kc_login
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Création
