@@ -154,6 +154,11 @@ v_planification() {
   local cur; cur="$(cron_lire)"
   if grep -qF "$AUTO_DIR/bin/auto.sh lancer" <<< "$cur" && grep -qF "$AUTO_DIR/bin/auto.sh rattraper" <<< "$cur"; then
     v_ok planification "crontab : lancer à 0 h, rattraper à 5 h 10"
+  elif [[ -z "${AUTO_CRONTAB_FILE:-}" && -z "$cur" && -f "$AUTO_STATE/planification.json" ]] \
+       && ! x 20 crontab -l >/dev/null 2>&1; then
+    # Sous l'unité lab-auto-demande (NoNewPrivileges), crontab (setgid) ne peut pas lire la
+    # table : on se fie à ce qu'a écrit le dernier « planifier ».
+    v_ok planification "crontab illisible ici (unité systemd) ; dernier « planifier » : $(sed -n 's/.*"at": *"\([^"]*\)".*/\1/p' "$AUTO_STATE/planification.json")"
   else
     v_info planification "pas encore planifié : bash automatisation/bin/auto.sh planifier"
   fi
