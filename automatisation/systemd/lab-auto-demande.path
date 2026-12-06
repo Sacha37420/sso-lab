@@ -1,0 +1,13 @@
+# Unité systemd UTILISATEUR (contrat chantiers/automatisation-ui v1, I3) — GABARIT.
+# Installée par « bash automatisation/bin/auto.sh planifier » dans ~/.config/systemd/user/, avec
+# __ETAT_AUTO__ remplacé par le dossier d'état des nuits (<LAB_STATE_DIR>/auto). Ne pas copier à la main.
+# Dès que le moteur lab-mcp dépose une demande de lab-admin (demande.json), le service la traite.
+[Unit]
+Description=Demandes de lab-admin pour les relectures de nuit (lab)
+
+[Path]
+PathExists=__ETAT_AUTO__/demande.json
+Unit=lab-auto-demande.service
+
+[Install]
+WantedBy=default.target

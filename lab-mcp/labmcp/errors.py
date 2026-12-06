@@ -34,6 +34,10 @@ STATUS = {
     "upstream": 502,           # oauth-hub, GitHub, lab-runner injoignable ou en refus ; `service`
     "unavailable": 503,        # une pièce du lab manque (script, image, fichier d'état) ; dit laquelle
     "failed": 500,             # l'opération était recevable et a échoué ; `detail` dit où
+    # (automatisation-ui, contrat v2, I5)
+    "auto_unavailable": 503,   # auto.sh absent, en erreur ou sortie illisible ; `detail` fixe
+    "paused": 409,             # demande lancer/rattraper alors que les nuits sont en pause
+    "demande_en_cours": 409,   # une demande est déjà en attente ou en cours (≠ `busy` 423, verrou)
 }
 
 
@@ -56,4 +60,4 @@ class LabError(Exception):
     # Résultat d'audit : un refus n'est pas une panne.
     @property
     def refused(self) -> bool:
-        return self.code not in ("upstream", "unavailable", "failed", "smtp_error")
+        return self.code not in ("upstream", "unavailable", "failed", "smtp_error", "auto_unavailable")

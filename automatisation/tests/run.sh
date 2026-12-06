@@ -125,6 +125,8 @@ export AUTO_LAB_ROOT="$L" AUTO_WORK="$T/work" AUTO_IMAGE=auto-essai-claude:lates
        AUTO_SMTP_ENV="$L/sso-lab/.env" AUTO_FRONT_CMD='node build.js' AUTO_CRONTAB_FILE="$T/crontab" \
        AUTO_DOCTOR_CMD="echo bilan factice 203.0.113.9 ok" AUTO_LOCK_TIMEOUT=120 AUTO_TEST_TIMEOUT=180 \
        AUTO_DISQUE_MIN_GO=1
+# Unités systemd des demandes (I3) : jamais le systemd réel ni ~/.config de l'hôte.
+export AUTO_SYSTEMCTL="$TESTS/faux-systemctl" AUTO_SYSTEMD_DIR="$T/systemd-user" FAUX_SYSTEMCTL_DIR="$T/faux-systemctl"
 ST="$T/state/auto"; RUNS="$ST/runs"
 mkdir -p "$ST"; chmod 700 "$ST"
 GHTOK="github_pat_essai$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 30)"
@@ -237,6 +239,252 @@ run rotation securite inconnue; check "app hors rotation refusée (code 2)" test
 run rotation interface zzautoa; check "tâche à cibles fixes refusée (code 2)" test $? = 2
 rm -f "$ST/rotation-securite"
 
+# ══ Chantier automatisation-ui (contrat v1, I1–I3) — sans conteneur ══════════
+section "planifier — unités systemd des demandes (faux systemctl)"
+SDD="$AUTO_SYSTEMD_DIR"; FSD="$FAUX_SYSTEMCTL_DIR"
+: > "$T/crontab"
+run planifier; rc=$?
+check "planifier → code 0, deux unités écrites" bash -c "test $rc = 0 && test -f '$SDD/lab-auto-demande.path' && test -f '$SDD/lab-auto-demande.service'"
+check "PathExists = <état>/demande.json" grep -qx "PathExists=$ST/demande.json" "$SDD/lab-auto-demande.path"
+check "ExecStart = auto.sh demande de ce dépôt" grep -qx "ExecStart=/bin/bash $REAL/automatisation/bin/auto.sh demande" "$SDD/lab-auto-demande.service"
+check "plus aucun gabarit __…__ dans les unités" bash -c "! grep -q '__[A-Z_]*__' '$SDD'/lab-auto-demande.*"
+check "lab-auto-demande.path activé et démarré" bash -c "test -e '$FSD/enabled-lab-auto-demande.path' && test -e '$FSD/active-lab-auto-demande.path'"
+check "daemon-reload fait" grep -qx -- "--user daemon-reload" "$FSD/appels"
+run planifier --check; check "--check une fois installé → code 0" test $? = 0
+: > "$FSD/appels"; run planifier
+check "planifier rejoué : ni écriture ni daemon-reload" bash -c "! grep -q daemon-reload '$FSD/appels' && grep -q 'rien à faire (demandes' '$OUT'"
+rm -f "$FSD/active-lab-auto-demande.path"; run planifier --check; rc=$?
+check "--check : chemin arrêté → code 1, rien de démarré" bash -c "test $rc = 1 && test ! -e '$FSD/active-lab-auto-demande.path' && grep -q 'enable --now' '$OUT'"
+run planifier; check "planifier le redémarre" test -e "$FSD/active-lab-auto-demande.path"
+FAUX_SYSTEMCTL_SANS_SESSION=1 run planifier --check; rc=$?
+check "sans session utilisateur : --check → code 1, le dit" bash -c "test $rc = 1 && grep -q 'pas de session systemd utilisateur' '$OUT'"
+rm -rf "$SDD"; FAUX_SYSTEMCTL_SANS_SESSION=1 run planifier; rc=$?
+check "sans session : planifier → code 0 (crontab faite), rien d'installé, le dit" bash -c "test $rc = 0 && test ! -e '$SDD' && grep -q 'rien n.est installé' '$OUT' && grep -q 'auto.sh lancer' '$T/crontab'"
+AUTO_SYSTEMCTL="$T/nulle-part/systemctl" run planifier --check; rc=$?
+check "systemctl absent : --check → code 1, « systemctl absent »" bash -c "test $rc = 1 && grep -q 'systemctl absent' '$OUT'"
+run planifier; run planifier --retirer; rc=$?
+check "--retirer : unités retirées et désactivées, crontab nettoyée" bash -c "test $rc = 0 && test ! -e '$SDD/lab-auto-demande.path' && test ! -e '$FSD/enabled-lab-auto-demande.path' && ! grep -q auto.sh '$T/crontab'"
+run planifier --retirer --check; check "--retirer --check une fois retiré → code 0" test $? = 0
+env -u AUTO_SYSTEMD_DIR "${AUTO_SH[@]}" planifier --check > "$OUT" 2>&1
+check "garde-fou : crontab factice sans AUTO_SYSTEMD_DIR ⇒ systemd réel jamais touché" grep -q "non touchées" "$OUT"
+
+section "reglages --json (I2)"
+RJ() { env -u AUTO_CALENDRIER "${AUTO_SH[@]}" "$@" > "$OUT" 2> "$T/err"; }
+PJ() { python3 -c "import json,sys; d=json.load(open('$OUT')); $1"; }
+rm -f "$ST/rotation-securite" "$ST/rotation-metier-ux"
+AUTO_DIR_PROMPTS="$AUTO/prompts" RJ reglages --json; rc=$?
+check "code 0, un document JSON" bash -c "test $rc = 0 && python3 -c 'import json;json.load(open(\"$OUT\"))'"
+check "calendrier du dépôt : source depot, 7 jours ordonnés 1→7" PJ "c=d['calendrier']; assert c['source']=='depot' and [j['jour'] for j in c['jours']]==list(range(1,8)) and c['jours'][0]=={'jour':1,'tache':'securite','cibles':'rotation:2'}"
+check "taches = prompts hors _*, *-suite, relais-*" PJ "assert d['calendrier']['taches']==['interface','metier-ux','securite','services'], d['calendrier']['taches']"
+check "apps = rotation, cibles_fixes = apps + _racine triées" PJ "assert d['apps']==['zzautoa','zzautob'] and d['cibles_fixes']==['_racine','zzautoa','zzautob']"
+check "rotations : une par tâche en rotation:N, triées, prochaines" PJ "r=d['rotations']; assert [x['tache'] for x in r]==['metier-ux','securite'] and r[1]=={'tache':'securite','n':2,'position':0,'total':2,'prochaines':['zzautoa','zzautob']}, r"
+check "exclus [], pause null, pause_journal []" PJ "assert d['exclus']==[] and d['pause'] is None and d['pause_journal']==[]"
+RJ reglages; rc=$?; check "reglages sans --json → code 2, message lisible" bash -c "test $rc = 2 && head -1 '$T/err' | grep -q '^Usage : auto.sh reglages --json'"
+RJ reglages --json; check "taches des prompts d'essai (sans metier-ux)" PJ "assert d['calendrier']['taches']==['interface','securite','services']"
+
+section "calendrier ecrire / depot (I2)"
+CALJ() { printf '%s' "$1" > "$ST/cal-in.json"; chmod 600 "$ST/cal-in.json"; RJ calendrier ecrire "$ST/cal-in.json"; }
+J7='{"by":"sacha","at":"2031-02-01T10:00:00+01:00","jours":[{"jour":1,"tache":"securite","cibles":"rotation:1"},{"jour":2,"tache":null,"cibles":null},{"jour":3,"tache":null,"cibles":null},{"jour":4,"tache":null,"cibles":null},{"jour":5,"tache":null,"cibles":null},{"jour":6,"tache":"interface","cibles":"zzautob,_racine"},{"jour":7,"tache":null,"cibles":null}]}'
+CALJ "$J7"; rc=$?
+check "calendrier valide → code 0, rend reglages (source reglage)" bash -c "test $rc = 0 && python3 -c 'import json;d=json.load(open(\"$OUT\"));assert d[\"calendrier\"][\"source\"]==\"reglage\" and d[\"calendrier\"][\"jours\"][1]=={\"jour\":2,\"tache\":None,\"cibles\":None} and d[\"calendrier\"][\"jours\"][5][\"cibles\"]==\"zzautob,_racine\"'"
+check "fichier d'entrée supprimé" test ! -e "$ST/cal-in.json"
+check "A/calendrier.conf : 600, en-tête « écrit depuis lab-admin par sacha le … »" bash -c "test \"\$(stat -c %a '$ST/calendrier.conf')\" = 600 && head -1 '$ST/calendrier.conf' | grep -qx '# écrit depuis lab-admin par sacha le 2031-02-01T10:00:00+01:00'"
+check "même format que le dépôt (relu par calendrier-taches)" bash -c "test \"\$(python3 -I '$AUTO/lib/outils.py' calendrier-taches '$ST/calendrier.conf' | tr '\t' ' ')\" = \"\$(printf '1 securite rotation:1\n6 interface zzautob,_racine')\""
+env -u AUTO_CALENDRIER "${AUTO_SH[@]}" rotation > "$OUT" 2>&1
+check "calendrier réglé effectif partout (rotation : securite N=1 seulement)" bash -c "grep -qE '^securite +position +0/2 — prochaines : zzautoa\$' '$OUT' && test \$(wc -l < '$OUT') = 1"
+cp "$ST/calendrier.conf" "$T/cal.sav"
+refuse_cal() {  # refuse_cal <libellé> <json>
+  CALJ "$2"; local rc=$?
+  if [[ $rc == 2 ]] && cmp -s "$ST/calendrier.conf" "$T/cal.sav" && [[ ! -e "$ST/cal-in.json" ]] && [[ -s "$T/err" ]] \
+     && ! head -1 "$T/err" | grep -qF "$T"; then ok "calendrier refusé : $1"; else ko "calendrier refusé : $1 (code $rc, $(head -1 "$T/err"))"; fi
+}
+jx() { python3 -c "import json,sys; d=json.loads(sys.argv[1]); exec(sys.argv[2]); print(json.dumps(d))" "$J7" "$1"; }
+refuse_cal "tâche inconnue" "$(jx "d['jours'][1].update(tache='inconnue',cibles='rotation:2')")"
+refuse_cal "tâche sans cibles" "$(jx "d['jours'][1].update(tache='securite')")"
+refuse_cal "cibles sans tâche" "$(jx "d['jours'][1].update(cibles='rotation:2')")"
+refuse_cal "rotation:6" "$(jx "d['jours'][0].update(cibles='rotation:6')")"
+refuse_cal "rotation:0" "$(jx "d['jours'][0].update(cibles='rotation:0')")"
+refuse_cal "liste avec une app inconnue" "$(jx "d['jours'][5].update(cibles='zzautob,inconnue')")"
+refuse_cal "liste vide" "$(jx "d['jours'][5].update(cibles='')")"
+refuse_cal "cible en double" "$(jx "d['jours'][5].update(cibles='zzautob,zzautob')")"
+refuse_cal "jour en double" "$(jx "d['jours'][1].update(jour=1)")"
+refuse_cal "six jours" "$(jx "d['jours'].pop()")"
+refuse_cal "jour hors 1-7" "$(jx "d['jours'][6].update(jour=8)")"
+refuse_cal "champ inconnu" "$(jx "d['jours'][0].update(x=1)")"
+refuse_cal "« by » avec retour à la ligne" "$(jx "d.update(by='sacha\\n1 securite rotation:5')")"
+refuse_cal "« at » non ISO" "$(jx "d.update(at='hier')")"
+refuse_cal "JSON illisible" '{"jours": ['
+printf '%s' "$J7" > "$T/hors.json"; RJ calendrier ecrire "$T/hors.json"; rc=$?
+check "fichier hors du dossier d'état : refusé (code 2) et JAMAIS supprimé" bash -c "test $rc = 2 && test -f '$T/hors.json' && cmp -s '$ST/calendrier.conf' '$T/cal.sav'"
+ln -sf "$T/hors.json" "$ST/lien.json"; RJ calendrier ecrire "$ST/lien.json"; rc=$?
+check "lien symbolique : refusé, la cible n'est pas touchée" bash -c "test $rc = 2 && test -f '$T/hors.json'"; rm -f "$ST/lien.json"
+RJ calendrier depot; rc=$?
+check "calendrier depot → retour au dépôt (source depot), fichier supprimé" bash -c "test $rc = 0 && test ! -e '$ST/calendrier.conf' && python3 -c 'import json;assert json.load(open(\"$OUT\"))[\"calendrier\"][\"source\"]==\"depot\"'"
+RJ calendrier lire; check "calendrier <inconnu> → code 2" test $? = 2
+
+section "exclusions et rotation --json (I2)"
+EXJ() { printf '%s' "$1" > "$ST/ex-in.json"; RJ exclus ecrire "$ST/ex-in.json"; }
+EXJ '{"apps":["zzautoa"]}'; rc=$?
+check "exclus ecrire → code 0, exclus [zzautoa], fichier d'entrée supprimé" bash -c "test $rc = 0 && test ! -e '$ST/ex-in.json' && python3 -c 'import json;assert json.load(open(\"$OUT\"))[\"exclus\"]==[\"zzautoa\"]'"
+check "A/exclus : une app par ligne, 600" bash -c "test \"\$(cat '$ST/exclus')\" = zzautoa && test \"\$(stat -c %a '$ST/exclus')\" = 600"
+check "prochaines = les N prochaines NON exclues ; apps inchangées" PJ "r={x['tache']:x for x in d['rotations']}['securite']; assert r['prochaines']==['zzautob'] and r['total']==2 and d['apps']==['zzautoa','zzautob'], r"
+EXJ '{"apps":["inconnue"]}'; rc=$?
+check "app hors rotation refusée (code 2), exclus inchangé" bash -c "test $rc = 2 && test \"\$(cat '$ST/exclus')\" = zzautoa && test ! -e '$ST/ex-in.json'"
+EXJ '{"apps":"zzautoa"}'; check "« apps » non liste refusé (code 2)" test $? = 2
+RJ rotation securite zzautoa --json; rc=$?
+check "rotation sur une app exclue → code 2 « app exclue »" bash -c "test $rc = 2 && head -1 '$T/err' | grep -q '^app exclue'"
+RJ rotation securite zzautob --json; rc=$?
+check "rotation <t> <app> --json → reglages, position 1" bash -c "test $rc = 0 && python3 -c 'import json;r={x[\"tache\"]:x for x in json.load(open(\"$OUT\"))[\"rotations\"]};assert r[\"securite\"][\"position\"]==1'"
+RJ rotation securite inconnue --json; rc=$?; check "app hors rotation (--json) → code 2, sans « ✗ »" bash -c "test $rc = 2 && head -1 '$T/err' | grep -q '^« inconnue »'"
+EXJ '{"apps":[]}'; check "liste vide : plus d'exclusion" bash -c "test ! -e '$ST/exclus'"
+rm -f "$ST/rotation-securite"
+
+section "journal <passage> et etat --json [n] (I2)"
+mkdir -p "$RUNS/2031-02-10-securite"; seq -f 'ligne %g' 1 500 > "$RUNS/2031-02-10-securite/journal.txt"
+RJ journal 2031-02-10-securite; rc=$?
+check "journal : 400 dernières lignes, tronque" bash -c "test $rc = 0 && python3 -c 'import json;d=json.load(open(\"$OUT\"));assert d[\"passage\"]==\"2031-02-10-securite\" and len(d[\"lignes\"])==400 and d[\"lignes\"][-1]==\"ligne 500\" and d[\"tronque\"] is True'"
+RJ journal 2031-02-10-securite 2000; check "journal n=2000 : tout, non tronqué" PJ "assert len(d['lignes'])==500 and d['tronque'] is False"
+RJ journal 2031-02-10-securite 0; check "n=0 → code 2" test $? = 2
+RJ journal 2031-02-10-securite 2001; check "n=2001 → code 2" test $? = 2
+RJ journal ../../etc; rc=$?; check "passage hors format → code 2 « passage inconnu »" bash -c "test $rc = 2 && head -1 '$T/err' | grep -qx 'passage inconnu'"
+RJ journal 2031-02-11-securite; check "passage absent → code 2" test $? = 2
+etat_json_ok() { RJ etat --json "$@" && python3 -c "import json;assert isinstance(json.load(open('$OUT')),list)"; }
+check "etat --json 3 → liste" etat_json_ok 3
+RJ etat --json 61; check "etat --json 61 → code 2" test $? = 2
+rm -rf "$RUNS/2031-02-10-securite"
+
+section "pause des nuits (I1)"
+printf '{"by":"sacha","at":"2031-02-01T09:00:00+01:00","reason":"vacances"}' > "$ST/pause"; chmod 600 "$ST/pause"
+echo 1 > "$ST/rotation-securite"; NE="$(ls "$T/emails" | wc -l)"
+run lancer --date 2031-02-12 --tache securite; rc=$?
+check "lancer en pause → code 0, « nuits en pause : rien lancé »" bash -c "test $rc = 0 && grep -qx 'nuits en pause : rien lancé' '$OUT'"
+check "aucun passage ouvert, rotation intacte, aucun email" bash -c "test ! -e '$RUNS/2031-02-12-securite' && test \"\$(cat '$ST/rotation-securite')\" = 1 && test \$(ls '$T/emails' | wc -l) = $NE"
+check "pause.journal : ligne « ‖ nuits en pause (par sacha le …) : rien lancé », 600" bash -c "grep -qE '^\[[0-9-]+ [0-9:]+\] ‖ nuits en pause \(par sacha le 2031-02-01T09:00:00\+01:00\) : rien lancé\$' '$ST/pause.journal' && test \"\$(stat -c %a '$ST/pause.journal')\" = 600"
+run lancer --date 2031-02-12; rc=$?
+AUTO_DATE=2031-02-12 run rattraper; rc2=$?
+check "lancer (tâche du jour) et rattraper en pause → code 0, rien ouvert" bash -c "test $rc = 0 && test $rc2 = 0 && test ! -e '$RUNS/2031-02-12-securite'"
+seq -f 'ancienne %g' 1 150 >> "$ST/pause.journal"; run lancer --date 2031-02-12
+check "pause.journal gardé à 100 lignes" test "$(wc -l < "$ST/pause.journal")" = 100
+RJ reglages --json
+check "reglages : pause relue, 20 dernières lignes du journal" PJ "assert d['pause']=={'by':'sacha','at':'2031-02-01T09:00:00+01:00','reason':'vacances'} and len(d['pause_journal'])==20 and 'rien lancé' in d['pause_journal'][-1]"
+echo '{' > "$ST/pause"; run lancer --date 2031-02-12; rc=$?
+check "pause illisible : toujours en pause (présence du fichier)" bash -c "test $rc = 0 && grep -q 'nuits en pause' '$OUT' && test ! -e '$RUNS/2031-02-12-securite'"
+printf '{"by":"sacha","at":"2031-02-01T09:00:00+01:00","reason":"vacances"}' > "$ST/pause"
+
+section "demande (I3)"
+FREL="$T/faux-relais.sh"
+printf '#!/bin/bash\nprintf "\\033[31mrouge\\033[0m relais ok\\n"; echo "jeton sk-ant-oat01-%s"; echo "secret %s" >&2; exit 3\n' "$(printf 'B%.0s' {1..40})" "$(cat "$ST/github-token")" > "$FREL"
+DJ() { printf '%s' "$1" > "$ST/demande.json"; chmod 600 "$ST/demande.json"; AUTO_RELAIS_SH="$FREL" run demande; }
+RES="$ST/demande-resultat.json"
+RV() { python3 -c "import json; d=json.load(open('$RES')); $1"; }
+rm -f "$RES"; run demande; rc=$?; check "sans demande.json : code 0, rien" bash -c "test $rc = 0 && test ! -e '$RES'"
+DJ '{"id":"0123456789abcdef0123456789abcdef","type":"verifier-relais","tache":null,"by":"sacha","at":"2031-02-01T10:00:00+01:00"}'; rc=$?
+check "verifier-relais : demande consommée, en-cours retiré" bash -c "test $rc = 0 && test ! -e '$ST/demande.json' && test ! -e '$ST/demande.en-cours.json'"
+check "résultat : champs recopiés, code de la commande (3), debut/fin ISO" RV "assert d['id']=='0123456789abcdef0123456789abcdef' and d['type']=='verifier-relais' and d['tache'] is None and d['by']=='sacha' and d['at']=='2031-02-01T10:00:00+01:00' and d['code']==3 and 'T' in d['debut'] and 'T' in d['fin']"
+check "sortie : stdout+stderr, sans ANSI, jetons retirés" RV "s=d['sortie']; assert 'relais ok' in s and '\x1b' not in s and 'sk-ant-oat01' not in s and '$(cat "$ST/github-token")' not in s and '[retiré]' in s, s"
+check "demande-resultat.json en 600" test "$(stat -c %a "$RES")" = 600
+DJ '{"id":"aa","type":"lancer","tache":"securite","by":"sacha","at":"x"}'; rc=$?
+check "lancer pendant la pause → code 0, « nuits en pause : rien lancé »" bash -c "test $rc = 0 && python3 -c 'import json;d=json.load(open(\"$RES\"));assert d[\"code\"]==0 and \"nuits en pause : rien lancé\" in d[\"sortie\"] and d[\"tache\"]==\"securite\"'"
+DJ '{"id":"bb","type":"rattraper","tache":null,"by":"sacha","at":"x"}'
+check "rattraper pendant la pause → code 0, rien lancé" RV "assert d['code']==0 and 'nuits en pause' in d['sortie']"
+rm -f "$ST/pause"
+DJ '{"id":"cc","type":"detruire","by":"sacha"}'
+check "type inconnu → code 2 « demande invalide »" RV "assert d['code']==2 and d['sortie'].strip()=='demande invalide' and d['id']=='cc'"
+DJ '{"id":"dd",'
+check "JSON illisible → code 2 « demande invalide », demande consommée" bash -c "python3 -c 'import json;d=json.load(open(\"$RES\"));assert d[\"code\"]==2 and d[\"id\"] is None' && test ! -e '$ST/demande.json'"
+DJ '{"id":"ee","type":"lancer","tache":"--essai; rm","by":"sacha"}'
+check "tâche hors format → code 2 (jamais passée en argument)" RV "assert d['code']==2"
+printf '#!/bin/bash\nfor i in $(seq 1 3000); do echo "ligne de sortie $i"; done\n' > "$T/bavard.sh"
+printf '{"id":"ff","type":"verifier-relais"}' > "$ST/demande.json"; AUTO_RELAIS_SH="$T/bavard.sh" run demande
+check "sortie ≤ 8 Kio, dernières lignes gardées" RV "s=d['sortie']; assert len(s.encode())<=8192 and s.rstrip().endswith('ligne de sortie 3000') and s.startswith('ligne de sortie ')"
+echo '{"id":"gg","type":"verifier"}' > "$ST/demande.en-cours.json"; rm -f "$ST/demande.json"; run demande
+check "demande interrompue (en-cours resté) : rendue code 1, nettoyée" bash -c "python3 -c 'import json;d=json.load(open(\"$RES\"));assert d[\"id\"]==\"gg\" and d[\"code\"]==1 and \"interrompu\" in d[\"sortie\"]' && test ! -e '$ST/demande.en-cours.json'"
+printf '{"id":"hh","type":"verifier-relais"}' > "$ST/demande.json"
+flock "$ST/demande.lock" bash -c "AUTO_RELAIS_SH='$FREL' bash '$AUTO/bin/auto.sh' demande > '$OUT' 2>&1"; rc=$?
+check "demande.lock tenu : code 0, demande laissée pour plus tard" bash -c "test $rc = 0 && test -f '$ST/demande.json' && grep -q 'déjà en traitement' '$OUT'"
+rm -f "$ST/demande.json"
+printf '{"id":"ii","type":"lancer","tache":"securite","by":"sacha"}' > "$ST/demande.json"
+flock "$ST/auto.lock" env AUTO_DEMANDE_ATTENTE=1 bash "$AUTO/bin/auto.sh" demande > "$OUT" 2>&1
+check "un passage tient auto.lock → résultat code 75" RV "assert d['id']=='ii' and d['code']==75 and 'verrou' in d['sortie']"
+check "aucun passage ouvert par la demande refusée" bash -c "test ! -e '$RUNS/$(date +%F)-securite'"
+check "résultats sans secret" aucun_secret "$RES"
+
+section "environnement du conteneur du moteur (env -i, I2)"
+mkdir -p "$T/state-min/auto" "$T/hmin"
+EI=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$T/hmin" LANG=C.UTF-8 LAB_STATE_DIR="$T/state-min")
+t0=$(date +%s%N)
+"${EI[@]}" bash "$REAL/automatisation/bin/auto.sh" reglages --json > "$OUT" 2> "$T/err"; rc=$?
+t1=$(( ($(date +%s%N) - t0) / 1000000 ))
+check "reglages --json en env -i : code 0, JSON, < 10 s (${t1} ms)" bash -c "test $rc = 0 && test $t1 -lt 10000 && python3 -c 'import json;d=json.load(open(\"$OUT\"));assert len(d[\"calendrier\"][\"jours\"])==7 and d[\"pause\"] is None'"
+"${EI[@]}" bash "$REAL/automatisation/bin/auto.sh" etat --json > "$OUT" 2>&1
+check "etat --json en env -i : []" bash -c "test \"\$(tr -d '[:space:]' < '$OUT')\" = '[]'"
+"${EI[@]}" bash "$REAL/automatisation/bin/auto.sh" journal 2031-01-01-securite > "$OUT" 2> "$T/err"; rc=$?
+check "journal inconnu en env -i : code 2, « passage inconnu »" bash -c "test $rc = 2 && head -1 '$T/err' | grep -qx 'passage inconnu'"
+check "aucune sous-commande JSON n'a écrit dans l'état" bash -c "test -z \"\$(ls -A '$T/state-min/auto')\""
+
+section "v3 — reglages : planification et relais (I10)"
+RJ reglages --json
+check "planification null avant planifier ; relais lu de relais.conf" PJ "r=d['relais']; assert d['planification'] is None and r['plage']=='09:00-23:00' and r['limite_jour']==6 and r['session_min']==45 and r['scrutation_s']==300 and r['essai'] is True and r['propose_jours']==14 and r['propose_couts']==['S'] and r['label_decide']=='décidé' and r['sources']==['decision','pr_nuit','propose','feuille'], r"
+: > "$T/crontab"; run planifier; RJ reglages --json
+check "planifier écrit planification.json (cron, fin, durée, unité), 600" bash -c "test \"\$(stat -c %a '$ST/planification.json')\" = 600 && python3 -c 'import json;p=json.load(open(\"$OUT\"))[\"planification\"];assert p[\"lancer\"]==\"0 0 * * *\" and p[\"rattraper\"]==\"10 5 * * *\" and p[\"fin\"]==\"05:00\" and p[\"fin_rattrapage\"]==\"08:00\" and p[\"duree_manuelle_min\"]==300 and p[\"unite_demande\"] is True and \"T\" in p[\"at\"], p'"
+FAUX_SYSTEMCTL_SANS_SESSION=1 AUTO_SYSTEMD_DIR="$T/sd-vide" run planifier; RJ reglages --json
+check "sans session : unite_demande false" PJ "assert d['planification']['unite_demande'] is False"
+M0="$(stat -c %Y.%s "$ST/planification.json")"; touch -d '2000-01-01' "$ST/planification.json"; M0="$(stat -c %Y "$ST/planification.json")"
+run planifier --check; check "--check n'écrit pas planification.json" test "$(stat -c %Y "$ST/planification.json")" = "$M0"
+run planifier --retirer; RJ reglages --json
+check "--retirer : planification null" PJ "assert d['planification'] is None"
+
+section "v3 — prompts --json / ecrire / depot (I7)"
+PR_=(env -u AUTO_PROMPTS_SURCHARGES AUTO_DIR_PROMPTS="$AUTO/prompts")
+PRJ() { "${PR_[@]}" "${AUTO_SH[@]}" "$@" > "$OUT" 2> "$T/err"; }
+PE() { printf '%s' "$1" > "$ST/pr-in.json"; chmod 600 "$ST/pr-in.json"; PRJ prompts ecrire "$ST/pr-in.json"; }
+SUMD="$(cd "$AUTO/prompts" && ls -la --time-style=+%s | sha256sum)"
+PRJ prompts --json; rc=$?
+check "prompts --json : code 0, marqueurs des deux familles" bash -c "test $rc = 0 && python3 -c 'import json;d=json.load(open(\"$OUT\"));m=d[\"marqueurs\"];assert [x[\"nom\"] for x in m[\"nuits\"]]==[\"tache\",\"date\",\"cibles\",\"fin\"] and [x[\"nom\"] for x in m[\"relais\"]]==[\"app\",\"depot\",\"element\",\"source\",\"phase\",\"fin\"] and all(x[\"sens\"] for x in m[\"nuits\"]+m[\"relais\"])'"
+check "rôles, tâche, source_relais, tri famille/rôle/nom, origine depot" PJ "
+p={x['nom']:x for x in d['prompts']}
+assert (p['_commun.md']['role'],p['securite.md']['role'],p['securite.md']['tache'],p['interface-suite.md']['role'],p['interface-suite.md']['tache'])==('commun','tache','securite','suite','interface')
+assert (p['relais-commun.md']['role'],p['relais-pr_nuit.md']['role'],p['relais-pr_nuit.md']['source_relais'],p['relais-correction.md']['role'])==('relais-commun','relais-source','pr_nuit','relais-correction')
+k=[(x['famille'],x['role'],x['nom']) for x in d['prompts']]; assert k==sorted(k)
+assert all(x['origine']=='depot' and x['texte']==x['texte_depot'] and x['modifie_le'] is None and x['par'] is None for x in d['prompts'])"
+PE '{"nom":"securite.md","texte":"Relis {{cibles}} pour {{tache}} avant {{fin}}.\n","by":"sacha","at":"2031-02-01T10:00:00+01:00"}'; rc=$?
+check "ecrire (nuits) → code 0, origine reglage, par sacha, marqueurs présents" bash -c "test $rc = 0 && python3 -c 'import json;p={x[\"nom\"]:x for x in json.load(open(\"$OUT\"))[\"prompts\"]}[\"securite.md\"];assert p[\"origine\"]==\"reglage\" and p[\"par\"]==\"sacha\" and p[\"modifie_le\"] and p[\"marqueurs\"]==[\"cibles\",\"fin\",\"tache\"] and p[\"texte\"]!=p[\"texte_depot\"], p'"
+check "surcharge en 600 dans A/prompts (0700), .meta.json, entrée supprimée" bash -c "test \"\$(stat -c %a '$ST/prompts')\" = 700 && test \"\$(stat -c %a '$ST/prompts/securite.md')\" = 600 && python3 -c 'import json;assert json.load(open(\"$ST/prompts/securite.md.meta.json\"))[\"by\"]==\"sacha\"' && test ! -e '$ST/pr-in.json'"
+PE '{"nom":"relais-commun.md","texte":"Projet {{app}} ({{depot}}), élément {{element}}, phase {{phase}}, fin {{fin}}."}'; rc=$?
+check "ecrire (relais) avec les marqueurs du relais → code 0" test $rc = 0
+refuse_pr() {  # refuse_pr <libellé> <json> <première ligne attendue (regex)>
+  PE "$2"; local rc=$?
+  if [[ $rc == 2 && ! -e "$ST/pr-in.json" ]] && head -1 "$T/err" | grep -qE "$3" && ! head -1 "$T/err" | grep -qF "$T"; then ok "prompt refusé : $1"
+  else ko "prompt refusé : $1 (code $rc, $(head -1 "$T/err"))"; fi
+}
+cp "$ST/prompts/securite.md" "$T/sec.sav"
+refuse_pr "marqueur du relais dans un prompt des nuits" '{"nom":"securite.md","texte":"Voir {{app}}"}' '^marqueur inconnu : \{\{app\}\}$'
+refuse_pr "marqueur des nuits dans un prompt du relais" '{"nom":"relais-commun.md","texte":"Voir {{tache}}"}' '^marqueur inconnu : \{\{tache\}\}$'
+refuse_pr "marqueur mal écrit" '{"nom":"securite.md","texte":"Voir {{ tache }}"}' '^marqueur inconnu'
+refuse_pr "nom absent du dépôt" '{"nom":"nouvelle.md","texte":"x"}' '^prompt inconnu : nouvelle\.md$'
+refuse_pr "nom avec chemin" '{"nom":"../x.md","texte":"x"}' '^prompt inconnu'
+refuse_pr "texte vide" '{"nom":"securite.md","texte":"  \n "}' '^texte vide$'
+refuse_pr "texte > 60 000 caractères" "{\"nom\":\"securite.md\",\"texte\":\"$(head -c 60001 /dev/zero | tr '\0' x)\"}" '^texte trop long'
+refuse_pr "texte non chaîne" '{"nom":"securite.md","texte":3}' '^texte attendu$'
+refuse_pr "« by » invalide" '{"nom":"securite.md","texte":"x","by":"a\nb"}' 'by'
+refuse_pr "JSON illisible" '{"nom":' '^JSON illisible'
+check "refus : surcharge existante inchangée" cmp -s "$ST/prompts/securite.md" "$T/sec.sav"
+PE "$(python3 -c 'import json,sys;print(json.dumps({"nom":"securite.md","texte":open(sys.argv[1]).read()}))' "$AUTO/prompts/securite.md")"; rc=$?
+check "texte identique au dépôt ⇒ surcharge supprimée" bash -c "test $rc = 0 && test ! -e '$ST/prompts/securite.md' && test ! -e '$ST/prompts/securite.md.meta.json'"
+PRJ prompts depot relais-commun.md; rc=$?
+check "prompts depot <nom> → surcharge retirée, origine depot" bash -c "test $rc = 0 && test ! -e '$ST/prompts/relais-commun.md' && python3 -c 'import json;assert {x[\"nom\"]:x for x in json.load(open(\"$OUT\"))[\"prompts\"]}[\"relais-commun.md\"][\"origine\"]==\"depot\"'"
+PRJ prompts depot inconnu.md; rc=$?
+check "prompts depot <inconnu> → code 2 « prompt inconnu : inconnu.md »" bash -c "test $rc = 2 && head -1 '$T/err' | grep -qx 'prompt inconnu : inconnu.md'"
+check "jamais d'écriture dans automatisation/prompts/" test "$SUMD" = "$(cd "$AUTO/prompts" && ls -la --time-style=+%s | sha256sum)"
+mkdir -p "$T/pd" "$T/ps"; printf 'A {{tache}} {{date}} {{cibles}} {{fin}} {{app}}\n\n' > "$T/pd/_commun.md"; printf 'B dépôt\n' > "$T/pd/x.md"; printf 'B surcharge {{tache}}\n' > "$T/ps/x.md"
+python3 -I "$AUTO/lib/outils.py" prompt-assembler "$T/pd" "$T/ps" _commun.md x.md -- tache=t date=2031-01-01 cibles='a, b' fin=05:00 > "$OUT"
+check "assemblage : surcharge prise, marqueurs des nuits seuls substitués, « --- » entre les deux" test "$(cat "$OUT")" = "$(printf 'A t 2031-01-01 a, b 05:00 {{app}}\n\n---\n\nB surcharge t')"
+ln -sf "$T/pd/x.md" "$T/ps/_commun.md"; python3 -I "$AUTO/lib/outils.py" prompt-assembler "$T/pd" "$T/ps" _commun.md -- tache=t > "$OUT"
+check "assemblage : surcharge en lien symbolique ignorée (texte du dépôt)" grep -q '^A t' "$OUT"
+"${EI[@]}" bash "$REAL/automatisation/bin/auto.sh" prompts --json > "$OUT" 2> "$T/err"; rc=$?
+check "prompts --json en env -i : code 0" bash -c "test $rc = 0 && python3 -c 'import json;assert json.load(open(\"$OUT\"))[\"prompts\"]'"
+rm -rf "$ST/prompts"
+
 [[ "$MODE" == unitaires ]] && { echo; echo "Résultat : $PASS ✔, $FAIL ✘"; (( FAIL == 0 )); exit $?; }
 
 # ══ Essais avec conteneurs ════════════════════════════════════════════════════
@@ -281,6 +529,8 @@ check "claude non authentifié → ✘ [claude]" bash -c "test $rc = 1 && grep -
 AUTO_SMTP_ENV=/nonexistent AUTO_EMAIL_DIR= run verifier; rc=$?
 check "SMTP incomplet → ✘ [smtp]" bash -c "test $rc = 1 && grep -q '✘ \[smtp\]' '$OUT'"
 check "verifier n'écrit aucun secret" aucun_secret "$OUT"
+printf '{"by":"sacha","at":"2031-02-01T09:00:00+01:00","reason":"essai"}' > "$ST/pause"; run verifier; rc=$?; rm -f "$ST/pause"
+check "nuits en pause : signalé par verifier, pas bloquant (code 0)" bash -c "test $rc = 0 && grep -q '· nuits en pause (par sacha le 2031-02-01T09:00:00+01:00)' '$OUT'"
 check "rien ne reste (conteneurs, réseaux)" reste_rien
 
 # ── Passage nominal ───────────────────────────────────────────────────────────
@@ -392,7 +642,17 @@ check ".heavy-build : dépendances non testées, pas de PR pour zzautoa" bash -c
 section "lancer — interface : charge faible ⇒ phase 2, frontend, dépôt racine"
 jeton faible; P0="$(npulls)"; run lancer --date 2031-01-18 --tache interface; rc=$?
 R="$RUNS/2031-01-18-interface"
-check "code 0, 2 PR (zzautob, racine)" bash -c "test $rc = 0 && test $(npulls) = $((P0 + 2))"
+check "code 0, 1 PR (zzautob) — jamais de PR sur le dépôt racine (I8)" bash -c "test $rc = 0 && test $(npulls) = $((P0 + 1)) && ! grep -q '/racine/pulls' '$T/github/pulls.jsonl'"
+check "racine : aucune branche poussée" bash -c "! GIT_CONFIG_GLOBAL=/dev/null git --git-dir='$T/remotes/essai/racine.git' rev-parse -q --verify refs/heads/auto/2031-01-18-interface"
+check "racine : issue ouverte (titre, étiquette, diff, mention hors de portée)" python3 -c "
+import json;l=[json.loads(x) for x in open('$T/github/issues.jsonl')]
+i=[x for x in l if x['action']=='creer' and x['title']=='Relecture planifiée 2031-01-18 — interface : constats sur le dépôt racine'][-1]
+assert i['repo']=='essai/racine' and i['labels']==['relecture-planifiée'], i
+assert '\`\`\`diff' in i['body'] and 'Hors de portée de l' in i['body'], i['body']"
+check "racine : URL de l'issue dans etat.json « issues », « pr » sans racine" python3 -c "
+import json;e=json.load(open('$R/etat.json'));assert len(e['issues'])==1 and 'racine/issues/' in e['issues'][0] and not any('racine' in u for u in e['pr']), e"
+check "racine : rapport seul noté (sans-pr)" grep -q $'^_racine\trapport et issue seulement' "$R/sans-pr"
+check "issue sans secret" aucun_secret "$T/github/issues.jsonl"
 check "phase suite jouée, « Pour aller plus loin » ajouté" bash -c "grep -q 'phase=suite' '$T/work/home/.faux-appels' && grep -q 'Pour aller plus loin' '$R/rapport-publie.md'"
 check "frontend construit (réseau lwtq)" grep -q "frontend=ok" "$R/tests/zzautob/resultat.txt"
 check "racine : contrôles de syntaxe" grep -q "syntaxe des fichiers modifiés" "$R/tests/_racine/syntaxe.txt"
@@ -471,11 +731,55 @@ check "ni Claude ni PR" bash -c "test \$(wc -l < '$T/work/home/.faux-appels') = 
 check "rotation avancée quand même (5 → 1)" test "$(cat "$ST/rotation-securite")" = 1
 echo '{"essai/zzautob": ["auto/z"]}' > "$T/github/ouvertes.json"; P0="$(npulls)"
 run lancer --date 2031-01-25 --tache interface; rc=$?
-check "cibles fixes : zzautob sautée, _racine relue" bash -c "test $rc = 0 && test \"\$(cut -f1 '$RUNS/2031-01-25-interface/cibles')\" = _racine && test $(npulls) = $((P0 + 1))"
+check "cibles fixes : zzautob sautée, _racine relue (issue, pas de PR)" bash -c "test $rc = 0 && test \"\$(cut -f1 '$RUNS/2031-01-25-interface/cibles')\" = _racine && test $(npulls) = $P0 && python3 -c 'import json;assert json.load(open(\"$RUNS/2031-01-25-interface/etat.json\"))[\"issues\"]'"
 echo '{' > "$T/github/ouvertes.json"; P0="$(npulls)"
 run lancer --date 2031-01-28 --tache securite; rc=$?
 check "liste des PR illisible : aucune cible sautée (2 PR)" bash -c "test $rc = 0 && test $(npulls) = $((P0 + 2)) && grep -q 'PR ouvertes illisibles' '$RUNS/2031-01-28-securite/journal.txt'"
 rm -f "$T/github/ouvertes.json"
+check "rien ne reste" reste_rien
+
+section "automatisation-ui — exclusions, calendrier réglé, demande de lancement (I1–I3)"
+jeton ok; P0="$(npulls)"; echo 0 > "$ST/rotation-securite"; printf 'zzautoa\n' > "$ST/exclus"; chmod 600 "$ST/exclus"
+run lancer --date 2031-02-04 --tache securite; rc=$?
+R="$RUNS/2031-02-04-securite"
+check "app exclue sautée : seule zzautob relue, une PR" bash -c "test $rc = 0 && test \"\$(cut -f1 '$R/cibles')\" = zzautob && grep -qx \$'zzautoa\texclue' '$R/cibles-sautees' && test $(npulls) = $((P0 + 1))"
+check "la position passe par-dessus l'app exclue (0 → 0 après 2 apps examinées)" test "$(cat "$ST/rotation-securite")" = 0
+printf 'zzautoa\nzzautob\n' > "$ST/exclus"; NM="$(wc -l < "$T/work/home/.faux-appels")"; P0="$(npulls)"
+run lancer --date 2031-02-05 --tache securite; rc=$?
+check "toutes exclues : fini sans Claude, « rien à relire »" bash -c "test $rc = 0 && test '$(etatv 2031-02-05-securite statut)' = fini && grep -q 'exclues' '$RUNS/2031-02-05-securite/etat.json' && test \$(wc -l < '$T/work/home/.faux-appels') = $NM && test $(npulls) = $P0"
+P0="$(npulls)"; run lancer --date 2031-02-06 --tache interface; rc=$?
+check "liste fixe non filtrée par les exclusions (zzautob relue)" bash -c "test $rc = 0 && cut -f1 '$RUNS/2031-02-06-interface/cibles' | grep -qx zzautob"
+rm -f "$ST/exclus"
+# Calendrier réglé depuis lab-admin (sans AUTO_CALENDRIER explicite) : c'est lui que lancer suit.
+printf '1 services zzautob\n2 services zzautob\n3 services zzautob\n4 services zzautob\n5 services zzautob\n6 services zzautob\n7 services zzautob\n' > "$ST/calendrier.conf"
+P0="$(npulls)"; env -u AUTO_CALENDRIER "${AUTO_SH[@]}" lancer --date 2031-02-07 > "$OUT" 2>&1; rc=$?
+check "calendrier réglé : lancer sans --tache joue sa tâche (services sur zzautob)" bash -c "test $rc = 0 && test '$(etatv 2031-02-07-services statut)' = fini && test \"\$(cut -f1 '$RUNS/2031-02-07-services/cibles')\" = zzautob"
+rm -f "$ST/calendrier.conf"
+# I7 : surcharge d'un prompt (texte effectif) et marqueurs substitués dans le prompt envoyé.
+mkdir -p "$ST/prompts"; printf 'SURCHARGE tache={{tache}} date={{date}} cibles={{cibles}} fin={{fin}} reste={{inconnu}}\n' > "$ST/prompts/securite.md"
+printf 'COMMUN {{tache}}\n' > "$ST/prompts/_commun.md"
+echo 0 > "$ST/rotation-securite"
+AUTO_PROMPTS_SURCHARGES="$ST/prompts" run lancer --date 2031-02-10 --tache securite; rc=$?
+check "surcharge utilisée, marqueurs substitués (tache, date, cibles, fin)" bash -c "test $rc = 0 && grep -qx 'COMMUN securite' '$T/work/home/.prompt-principale' && grep -qE '^SURCHARGE tache=securite date=2031-02-10 cibles=zzautoa, zzautob fin=[0-9]{2}:[0-9]{2} reste=\{\{inconnu\}\}\$' '$T/work/home/.prompt-principale'"
+run lancer --date 2031-02-11 --tache securite
+check "AUTO_DIR_PROMPTS explicite (essais) : surcharges ignorées" bash -c "grep -q 'prompt factice : securite' '$T/work/home/.prompt-principale' && ! grep -q SURCHARGE '$T/work/home/.prompt-principale'"
+rm -rf "$ST/prompts"
+# I8 : issue refusée par GitHub ⇒ noté, passage fini quand même ; essai ⇒ ni issue ni PR.
+touch "$T/github/issues-refus"
+run lancer --date 2031-02-12 --tache interface; rc=$?
+check "issue du dépôt racine refusée : passage fini, noté dans le détail" bash -c "test $rc = 0 && test '$(etatv 2031-02-12-interface statut)' = fini && grep -q 'issue du dépôt racine non ouverte' '$RUNS/2031-02-12-interface/etat.json'"
+rm -f "$T/github/issues-refus"; NI="$(wc -l < "$T/github/issues.jsonl")"; P0="$(npulls)"
+run lancer --date 2031-02-13 --tache interface --essai
+check "essai : ni issue ni PR pour le dépôt racine" bash -c "test \$(wc -l < '$T/github/issues.jsonl') = $NI && test $(npulls) = $P0"
+# Demande « lancer » déposée comme le ferait le moteur, traitée comme par l'unité systemd.
+P0="$(npulls)"; D="$(date +%F)"; rm -rf "$RUNS/$D-securite"; echo 0 > "$ST/rotation-securite"
+printf '{"id":"%s","type":"lancer","tache":"securite","by":"sacha","at":"%s"}' "$(python3 -c 'import uuid;print(uuid.uuid4().hex)')" "$(date -Iseconds)" > "$ST/demande.json"
+chmod 600 "$ST/demande.json"
+env -u AUTO_FIN_EPOCH "${AUTO_SH[@]}" demande > "$OUT" 2>&1; rc=$?
+check "demande lancer : passage du jour fini, 2 PR, résultat code 0" bash -c "test $rc = 0 && test '$(etatv "$D-securite" statut)' = fini && test $(npulls) = $((P0 + 2)) && python3 -c 'import json;d=json.load(open(\"$ST/demande-resultat.json\"));assert d[\"code\"]==0 and d[\"type\"]==\"lancer\" and d[\"sortie\"]'"
+check "demande lancer : fin bornée à AUTO_DUREE_MANUELLE (≈ 300 min), pas 5 h demain" bash -c "grep -q \"fin à \$(date -d '+300 min' '+%F %H')\" '$RUNS/$D-securite/journal.txt' || grep -q \"fin à \$(date -d '+299 min' '+%F %H')\" '$RUNS/$D-securite/journal.txt'"
+check "résultat de la demande et journal sans secret" aucun_secret "$ST/demande-resultat.json" "$RUNS/$D-securite/journal.txt"
+rm -rf "$RUNS/$D-securite"
 check "rien ne reste" reste_rien
 
 section "alerte — email en échec, puis rétabli ; droit « Issues » absent"

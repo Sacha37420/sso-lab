@@ -79,7 +79,8 @@ cat > "$T/bin/faux-tester" <<'EOF'
 app="$1"; arbre="$2"; td="$3"
 echo "$app $(cat "$td/commande.txt")" >> "$FAUX_DIR/tests.log"
 if grep -q ROUGE "$arbre/backend/relais.txt" 2>/dev/null; then
-  echo "MARQUEUR-ROUGE : test_relais échoue" > "$td/backend.txt"; echo "backend=ko frontend=absent" > "$td/resultat.txt"; exit 1
+  # {{phase}} {{app}} : marqueurs dans une sortie de tests (donnée) — ne doivent jamais être substitués
+  echo "MARQUEUR-ROUGE {{phase}} {{app}} : test_relais échoue" > "$td/backend.txt"; echo "backend=ko frontend=absent" > "$td/resultat.txt"; exit 1
 fi
 echo "backend=ok frontend=absent" > "$td/resultat.txt"; exit 0
 EOF
@@ -344,6 +345,239 @@ RELAIS_PLAGE=00:00-00:00 une_fois
 check "hors plage ⇒ hors_plage, aucune session" bash -c '[[ $(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"mode\"])" "$1") == hors_plage && ! -f "$2" ]]' _ "$ST/relais/etat.json" "$SVC/claude-appels.jsonl"
 une_fois
 check "transcript vieux de 20 min, dans la plage ⇒ actif, élément traité" test -f "$SVC/pr-crees.json"
+
+# ─────────────────────────────────────────────────────────────────────────────
+section "prompts (automatisation-ui v3, I7) : surcharges, marqueurs, données jamais substituées"
+mkdir -p "$T/prompts-explicites"
+for f in "$AUTO"/prompts/relais-*.md; do cp "$f" "$T/prompts-explicites/"; done
+echo "EXPLICITE {{app}}" > "$T/prompts-explicites/relais-propose.md"
+python3 - "$RELAIS/relais.py" "$ST" "$T/prompts-explicites" > "$T/unit-prompts.txt" 2>&1 <<'EOF'
+import importlib.util, os, sys
+relais, st, explicites = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("r", relais); r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
+ok = True
+def attendre(nom, cond):
+    global ok
+    print(("OK " if cond else "KO ") + nom)
+    ok = ok and bool(cond)
+depot = open(os.path.join(os.path.dirname(relais), "..", "prompts", "relais-propose.md")).read()
+sur = os.path.join(st, "auto", "prompts")
+os.makedirs(sur, exist_ok=True)
+for f in os.listdir(sur): os.unlink(os.path.join(sur, f))
+attendre("sans surcharge : texte du dépôt", r.prompt_lire("relais-propose.md") == depot)
+open(os.path.join(sur, "relais-propose.md"), "w").write("SURCHARGE {{app}}\n")
+attendre("surcharge présente : elle est lue", r.prompt_lire("relais-propose.md") == "SURCHARGE {{app}}\n")
+os.environ["RELAIS_DIR_PROMPTS"] = explicites
+attendre("RELAIS_DIR_PROMPTS explicite garde la priorité", r.prompt_lire("relais-propose.md") == "EXPLICITE {{app}}\n")
+del os.environ["RELAIS_DIR_PROMPTS"]
+open(os.path.join(sur, "relais-propose.md"), "w").write("  \n")
+attendre("surcharge vide : texte du dépôt", r.prompt_lire("relais-propose.md") == depot)
+os.unlink(os.path.join(sur, "relais-propose.md"))
+os.symlink("/etc/hostname", os.path.join(sur, "relais-propose.md"))
+attendre("surcharge en lien symbolique : ignorée, texte du dépôt", r.prompt_lire("relais-propose.md") == depot)
+os.unlink(os.path.join(sur, "relais-propose.md"))
+open(os.path.join(sur, "relais-inexistant.md"), "w").write("X")
+try:
+    r.prompt_lire("relais-inexistant.md"); attendre("nom absent du dépôt : refusé même avec une surcharge", False)
+except OSError:
+    attendre("nom absent du dépôt : refusé même avec une surcharge", True)
+os.unlink(os.path.join(sur, "relais-inexistant.md"))
+for mauvais in ("../relais-propose.md", "securite.md", "relais-propose.txt"):
+    try:
+        r.prompt_lire(mauvais); attendre(f"nom refusé : {mauvais}", False)
+    except r.Echec:
+        attendre(f"nom refusé : {mauvais}", True)
+v = {"app": "zzA", "depot": "O/r", "element": "feuille-zzA-3", "source": "feuille", "phase": "principale", "fin": "12:34"}
+attendre("les six marqueurs substitués",
+         r.substituer("{{app}} {{depot}} {{element}} {{source}} {{phase}} {{fin}}", v) == "zzA O/r feuille-zzA-3 feuille principale 12:34")
+autres = "{{x}} {{ app }} {{APP}} {app} {{{app}}} {{tache}} {{cibles}}"
+attendre("aucun autre motif touché", r.substituer(autres, v) == "{{x}} {{ app }} {{APP}} {app} {zzA} {{tache}} {{cibles}}")
+attendre("un seul passage (une valeur n'est jamais relue)", r.substituer("{{app}}", {**v, "app": "{{fin}}"}) == "{{fin}}")
+el = {"id": "propose-zzA-0123456789", "source": "propose", "app": "zzA",
+      "contexte": "donnée {{app}} {{element}} {{fin}}", "url": ""}
+ctx = {"repo": "O/r", "depart_ref": "origin/main", "depart_sha": "a" * 40, "branche": "main", "base": "a" * 40}
+open(os.path.join(sur, "relais-propose.md"), "w").write("CONSIGNE app={{app}} ph={{phase}} autre={{x}}\n")
+p = r.construire_prompt(el, ctx, "principale", "sortie {{phase}} {{app}}")
+consignes, _, mission = p.rpartition("\n---\n")
+attendre("consigne surchargée substituée", "CONSIGNE app=zzA ph=principale autre={{x}}" in consignes)
+attendre("préambule du dépôt substitué", "/work/zzA" in consignes and "{{app}}" not in consignes and "{{element}}" not in consignes)
+attendre("données NON substituées", "donnée {{app}} {{element}} {{fin}}" in mission)
+attendre("sorties de tests NON substituées", "sortie {{phase}} {{app}}" in mission)
+os.unlink(os.path.join(sur, "relais-propose.md"))
+print("FIN-OK" if ok else "FIN-KO")
+EOF
+check "prompt_lire / substituer / construire_prompt (unitaires)" grep -qx FIN-OK "$T/unit-prompts.txt"
+grep '^KO' "$T/unit-prompts.txt" | sed 's/^/      /'; grep -q '^FIN-' "$T/unit-prompts.txt" || sed 's/^/      /' "$T/unit-prompts.txt"
+
+reinit; echo rouge > "$SVC/scenario"
+mkdir -p "$ST/auto/prompts"
+printf 'SURCHARGE-PROPOSE app={{app}} depot={{depot}} el={{element}} src={{source}} ph={{phase}} fin={{fin}} autre={{x}}\n' > "$ST/auto/prompts/relais-propose.md"
+printf 'SURCHARGE-CORRECTION ph={{phase}}\n' > "$ST/auto/prompts/relais-correction.md"
+rapport 2026-12-04-securite zzrelaisb "- **Filtre {{app}} {{element}}** : 400. Coût S."
+une_fois
+PP="$(ls "$T"/travail/propose-zzrelaisb-*/prompt-principale.txt 2>/dev/null | head -1)"; PC="${PP%principale.txt}correction.txt"
+check "surcharge relais-propose.md lue, ses marqueurs substitués" grep -qE '^SURCHARGE-PROPOSE app=zzrelaisb depot=Sacha37420/zzrelaisb el=propose-zzrelaisb-[0-9a-f]{10} src=propose ph=principale fin=[0-2][0-9]:[0-5][0-9] autre=\{\{x\}\}$' "$PP"
+check "préambule du dépôt substitué (/work/zzrelaisb, relais/<id>)" bash -c 'grep -q "^- Dossier courant : \`/work/zzrelaisb\`" "$1" && grep -qE "git switch -C relais/propose-zzrelaisb-[0-9a-f]{10} " "$1"' _ "$PP"
+check "données de l'élément NON substituées ({{app}} {{element}} gardés)" grep -qF 'Filtre {{app}} {{element}}' "$PP"
+check "correction : surcharge lue, phase = correction" grep -qx 'SURCHARGE-CORRECTION ph=correction' "$PC"
+check "correction : sortie des tests NON substituée" grep -qF 'MARQUEUR-ROUGE {{phase}} {{app}}' "$PC"
+check "PR ouverte malgré tout (chemin inchangé)" test "$(J "$SVC/pr-crees.json" "len(d['Sacha37420/zzrelaisb'])" 2>/dev/null)" = 1
+
+# ─────────────────────────────────────────────────────────────────────────────
+section "source feuille (automatisation-ui v3, I9) : règle « à faire », identifiants"
+python3 - "$RELAIS/relais.py" > "$T/unit-feuille.txt" 2>&1 <<'EOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("r", sys.argv[1]); r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
+ok = True
+def attendre(nom, cond):
+    global ok
+    print(("OK " if cond else "KO ") + nom); ok = ok and bool(cond)
+F = """# Feuille de route — x
+
+## Commande de test
+python manage.py test
+
+## Lot 1 — Socle   ·   statut : livré
+**Vérifié le :** 2026-10-01 — ok
+
+## Lot 2 — Sans statut mais vérifié
+**Vérifié le :** 2026-11-02 — lancé
+
+## Lot 3 — En cours   ·   statut : en cours
+**Vérifié le :**
+
+## Lot 4 — Partiel   ·   statut : à faire
+**Vérifié le :** 2026-11-03 — une case seulement
+TEXTE-DU-LOT-4
+
+## Lot 5 — Suivant   ·   statut : à faire
+TEXTE-DU-LOT-5
+"""
+entete, lots = r.lots_feuille(F)
+attendre("en-tête = tout ce qui précède le premier lot, commande de test comprise", "## Commande de test" in entete and "Lot" not in entete)
+attendre("lots lus", [l["n"] for l in lots] == [1, 2, 3, 4, 5])
+attendre("livré / vérifié sans statut / en cours : pas à faire", [l["a_faire"] for l in lots[:3]] == [False, False, False])
+_, l = r.premier_lot_a_faire(F)
+attendre("premier à faire = lot 4 (date partielle dans un lot « à faire » ne le clôt pas)", l and l["n"] == 4)
+attendre("texte du lot 4 seul", l and "TEXTE-DU-LOT-4" in l["texte"] and "TEXTE-DU-LOT-5" not in l["texte"])
+_, l = r.premier_lot_a_faire("## Lot 7 — Sans statut\n**Vérifié le :** <date + ce qui a été réellement lancé>\n")
+attendre("sans statut, « Vérifié le » du gabarit non renseigné : à faire", l and l["n"] == 7)
+_, l = r.premier_lot_a_faire("## Lot 7 — Sans statut\n**Vérifié le :** —\n")
+attendre("sans statut, « Vérifié le : — » : à faire", l and l["n"] == 7)
+_, l = r.premier_lot_a_faire("## Lot 7 — Sans statut\nrien\n")
+attendre("sans statut, ligne absente : à faire", l and l["n"] == 7)
+_, l = r.premier_lot_a_faire("## Lot 1 — a   ·   statut : livré\n## Lot 2 — b   ·   statut : livré\n")
+attendre("tout livré : aucun lot", l is None)
+_, l = r.premier_lot_a_faire("## Lot 2 — a   ·   statut : à faire\nA\n---\nhors lot\n## Lot 2 — doublon   ·   statut : à faire\n")
+attendre("« --- » ferme un lot ; numéro répété : première occurrence", l and l["titre"] == "a" and "hors lot" not in l["texte"])
+_, l = r.premier_lot_a_faire("## Lot 2b — a   ·   statut : à faire\n## Lot 12345 — b   ·   statut : à faire\n")
+attendre("titre hors forme (2b, > 4 chiffres) : ignoré", l is None)
+bons = ["feuille-carto-lab-12", "feuille-zzrelaisb-4", "feuille-a-1", "feuille-x_y-9999"]
+mauvais = ["feuille-carto-lab-12345", "feuille--x-1", "feuille-x-a1", "feuille-X-1", "feuille-x-", "feuilles-x-1", "feuille-x-1 "]
+attendre("ID_RE : identifiants feuille valides acceptés", all(r.ID_RE.match(i) for i in bons))
+attendre("ID_RE : identifiants feuille invalides refusés", not any(r.ID_RE.match(i) for i in mauvais))
+attendre("ID_RE : anciens identifiants toujours acceptés", all(r.ID_RE.match(i) for i in ["pr-zz-7", "decision-zz-5", "propose-zz-0123456789"]))
+attendre("ordre des sources : feuille en dernier", r.SOURCES_ORDRE == {"decision": 0, "pr_nuit": 1, "propose": 2, "feuille": 3})
+print("FIN-OK" if ok else "FIN-KO")
+EOF
+check "lots_feuille / premier_lot_a_faire / ID_RE (unitaires)" grep -qx FIN-OK "$T/unit-feuille.txt"
+grep '^KO' "$T/unit-feuille.txt" | sed 's/^/      /'; grep -q '^FIN-' "$T/unit-feuille.txt" || sed 's/^/      /' "$T/unit-feuille.txt"
+
+feuille_b() {  # feuille_b <contenu> : nouveau commit sur main de zzrelaisb (dépôt « GitHub »)
+  local w="$T/maj-zzrelaisb"; rm -rf "$w"; G clone -q "$SVC/remotes/Sacha37420/zzrelaisb.git" "$w"
+  printf '%s' "$1" > "$w/FEUILLE_DE_ROUTE.md"; G -C "$w" commit -qam "feuille"; G -C "$w" push -q origin main
+  G -C "$w" rev-parse HEAD
+}
+FEUILLE_B='# Feuille de route
+
+## Commande de test
+
+`python manage.py test --essai-relais`
+
+## Lot 1 — socle   ·   statut : livré
+**Vérifié le :** 2026-10-01 — ok
+
+## Lot 2 — vérifié sans statut
+**Vérifié le :** 2026-11-02 — lancé
+
+## Lot 3 — en cours   ·   statut : en cours
+**Vérifié le :**
+
+## Lot 4 — Ajouter le filtre   ·   statut : à faire
+**Objectif :** filtre {{app}} {{element}} pour MARQUEUR-LOT-4.
+**Vérifié le :** 2026-11-03 — une case seulement
+
+## Lot 5 — Suivant   ·   statut : à faire
+MARQUEUR-LOT-5
+'
+section "source feuille : choisie seulement en dernier, une app jamais deux éléments ouverts"
+reinit
+B_MAIN="$(feuille_b "$FEUILLE_B")"
+cat > "$SVC/gh-issues.json" <<'EOF'
+{"Sacha37420/zzrelaisa": [
+ {"number": 5, "title": "Ⓟ Limite de débit ?", "body": "Faut-il limiter ?", "labels": ["décidé"],
+  "comments": [{"user": {"login": "Sacha37420"}, "author_association": "OWNER", "body": "Oui : 10 par minute.", "created_at": "2026-12-02T00:00:00Z"}]}]}
+EOF
+rapport 2026-12-04-securite zzrelaisb "- **Filtre** : 400. Coût S."
+RELAIS_LIMITE_JOUR=0 une_fois
+check "file : décision, proposé, puis le lot 4 (lots livré/vérifié/en cours sautés), feuille en dernier" \
+  bash -c '[[ $(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(\" \".join(e[\"id\"].rsplit(\"-\",1)[0] if e[\"source\"]==\"propose\" else e[\"id\"] for e in d[\"file\"]))" "$1") == "decision-zzrelaisa-5 propose-zzrelaisb feuille-zzrelaisb-4" ]]' _ "$ST/relais/etat.json"
+check "etat.json : source « feuille » exposée dans la file" test "$(etat "d['file'][-1]['source']")" = feuille
+check "zzrelaisa (seul lot livré) : aucun élément feuille" test "$(etat "len([e for e in d['file'] if e['id'].startswith('feuille-zzrelaisa')])")" = 0
+une_fois; une_fois
+check "décision puis proposé traités (deux PR)" bash -c 'python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert len(d[\"Sacha37420/zzrelaisa\"])==1 and len(d[\"Sacha37420/zzrelaisb\"])==1" "$1"' _ "$SVC/pr-crees.json"
+N1="$(lignes "$SVC/claude-appels.jsonl")"
+une_fois
+check "PR du relais en attente sur zzrelaisb : lot 4 ni proposé ni lancé" bash -c '[[ $(wc -l < "$1") == "$2" ]] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert not [e for e in d[\"file\"] if e[\"source\"]==\"feuille\"]" "$3"' _ "$SVC/claude-appels.jsonl" "$N1" "$ST/relais/etat.json"
+
+reinit
+feuille_b "$FEUILLE_B" > /dev/null
+printf '{"Sacha37420/zzrelaisb": [{"number": 40, "title": "[relais] x", "body": "", "created_at": "2026-12-04T03:00:00Z", "html_url": "https://github.example/Sacha37420/zzrelaisb/pull/40", "head": {"ref": "relais/propose-zzrelaisb-0123456789", "sha": "%s", "repo": {"full_name": "Sacha37420/zzrelaisb"}}}]}' "$(printf 'b%.0s' {1..40})" > "$SVC/gh-pulls.json"
+RELAIS_LIMITE_JOUR=0 une_fois
+check "PR relais/… ouverte sur GitHub (hors suivi) : aucun lot proposé" test "$(etat "len(d['file'])")" = 0
+
+section "source feuille : session, PR, suivi après fusion, lot suivant"
+reinit
+B_MAIN="$(feuille_b "$FEUILLE_B")"
+une_fois
+check "une PR pour feuille-zzrelaisb-4" test "$(J "$SVC/pr-crees.json" "d['Sacha37420/zzrelaisb'][0]['head']['ref']" 2>/dev/null)" = relais/feuille-zzrelaisb-4
+PF="$T/travail/feuille-zzrelaisb-4/prompt-principale.txt"
+check "prompt : consigne relais-feuille.md (marqueurs substitués)" bash -c 'grep -q "^# Source : le prochain lot" "$1" && grep -q "du projet \`zzrelaisb\`" "$1" && grep -q "élément \`feuille-zzrelaisb-4\`" "$1"' _ "$PF"
+check "données : en-tête (commande de test) + texte du lot 4, pas le lot 5" bash -c 'grep -q "python manage.py test --essai-relais" "$1" && grep -q MARQUEUR-LOT-4 "$1" && ! grep -q MARQUEUR-LOT-5 "$1"' _ "$PF"
+check "données du lot NON substituées" grep -qF 'filtre {{app}} {{element}} pour MARQUEUR-LOT-4' "$PF"
+check "point de départ = tête de la branche par défaut" grep -qF "point de départ : origin/main ($B_MAIN)" "$PF"
+check "corps de PR : lot 4, marqueur relais" bash -c 'python3 -c "import json,sys; b=json.load(open(sys.argv[1]))[\"Sacha37420/zzrelaisb\"][0][\"body\"]; assert \"lot 4\" in b and \"<!-- relais:feuille-zzrelaisb-4 -->\" in b" "$1"' _ "$SVC/pr-crees.json"
+N1="$(lignes "$SVC/claude-appels.jsonl")"
+une_fois
+check "PR en attente : rien de plus sur zzrelaisb" test "$(lignes "$SVC/claude-appels.jsonl")" = "$N1"
+PRN="$(J "$SVC/pr-crees.json" "d['Sacha37420/zzrelaisb'][0]['number']")"
+python3 - "$SVC" "$PRN" <<'EOF'
+import json, sys
+d, n = sys.argv[1:]
+e = json.load(open(f"{d}/pr-etat.json")); e[f"Sacha37420/zzrelaisb#{n}"] = {"state": "closed", "merged": False}
+json.dump(e, open(f"{d}/pr-etat.json", "w"))
+EOF
+une_fois; une_fois
+check "PR fermée sans fusion : le lot 4 n'est pas repris, le lot 5 n'est PAS proposé à sa place" \
+  bash -c '[[ $(wc -l < "$1") == "$2" ]] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert not d[\"file\"]" "$3"' _ "$SVC/claude-appels.jsonl" "$N1" "$ST/relais/etat.json"
+bash "$RELAIS/relais.sh" oublier feuille-zzrelaisb-4 > /dev/null 2>&1
+RELAIS_LIMITE_JOUR=0 une_fois
+check "relais.sh oublier : le lot 4 revient en file" test "$(etat "[e['id'] for e in d['file']]")" = "['feuille-zzrelaisb-4']"
+une_fois
+PRN="$(J "$SVC/pr-crees.json" "d['Sacha37420/zzrelaisb'][-1]['number']")"
+B_MAIN2="$(feuille_b "${FEUILLE_B/Ajouter le filtre   ·   statut : à faire/Ajouter le filtre   ·   statut : livré}")"
+python3 - "$SVC" "$PRN" "$B_MAIN2" <<'EOF'
+import json, sys
+d, n, sha = sys.argv[1:]
+e = json.load(open(f"{d}/pr-etat.json")); e[f"Sacha37420/zzrelaisb#{n}"] = {"state": "closed", "merged": True, "merge_commit_sha": sha, "merged_at": "2026-12-05T10:00:00Z"}
+json.dump(e, open(f"{d}/pr-etat.json", "w"))
+EOF
+PB2='{"name":"zzrelaisb","owner":"hassan","kind":"application","access":"delegate","repo_url":"https://github.com/Sacha37420/zzrelaisb.git","auto_deploy":{"enabled":true},"deployed":{"sha":"'"$B_MAIN2"'","tests":{"backend":"ok"}},"tests":{"cloisonnement":{"verdict":"ok"}}}'
+projets "[$PA,$PB2]"
+une_fois
+check "fusion + mise en service suivies comme pour les autres sources (« Déployée »)" grep -q '"n": '"$PRN"', "body": "Déployée par le moteur' "$SVC/commentaires.jsonl"
+une_fois
+check "lot 4 marqué livré sur main : le lot 5 est traité ensuite" test "$(J "$SVC/pr-crees.json" "d['Sacha37420/zzrelaisb'][-1]['head']['ref']")" = relais/feuille-zzrelaisb-5
 
 # ─────────────────────────────────────────────────────────────────────────────
 section "connexion.sh (flux device, I8)"

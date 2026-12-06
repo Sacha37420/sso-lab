@@ -92,7 +92,11 @@ esac
 
 # Tâches de nuit (automatisation/, chantier nuit-auto I6)
 _auto="$(registry_state_dir 2>/dev/null)/auto/runs"
-if crontab -l 2>/dev/null | grep -q 'automatisation/bin/auto.sh'; then
+# Pause posée depuis lab-admin (chantier automatisation-ui, I1) : des nuits en pause ne sont pas en panne.
+_pause="$(registry_state_dir 2>/dev/null)/auto/pause"
+if [[ -e "$_pause" ]]; then
+  ok "tâches de nuit : en pause ($(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("par", d.get("by","?"), "le", d.get("at","?"))' "$_pause" 2>/dev/null || echo 'pause posée'))"
+elif crontab -l 2>/dev/null | grep -q 'automatisation/bin/auto.sh'; then
   _er="$(ls -1d "$_auto"/*/ 2>/dev/null | sort | tail -1)"
   if [[ -z "$_er" ]]; then warn "tâches de nuit planifiées, aucun passage enregistré"
   else
@@ -109,7 +113,7 @@ if crontab -l 2>/dev/null | grep -q 'automatisation/bin/auto.sh'; then
 fi
 # Depuis quand : le dernier statut seul ne dit pas que les nuits échouent depuis 12 jours
 # (24/11 → 05/12 : jeton Claude révoqué, passages « limite » chaque nuit, personne prévenu).
-if [[ -d "$_auto" ]] && crontab -l 2>/dev/null | grep -q 'automatisation/bin/auto.sh'; then
+if [[ -d "$_auto" ]] && [[ ! -e "$_pause" ]] && crontab -l 2>/dev/null | grep -q 'automatisation/bin/auto.sh'; then
   _nko=0; _dst=""
   while IFS= read -r _d; do
     [[ "$_d" == *-essai/ ]] && continue

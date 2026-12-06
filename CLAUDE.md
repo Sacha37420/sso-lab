@@ -783,6 +783,37 @@ fusion et le bouton « Déployer » restent humains. Mode d'emploi : `automatisa
   d'écriture du jeton à portée fine ne se prouve que par une vraie PR (l'API rend les droits de
   l'utilisateur, pas ceux du jeton).
 
+### Page « Automatisation » de lab-admin (chantier `chantiers/automatisation-ui/`, 2026-12-06)
+
+`/automatisation` (superutilisateur), trois onglets : « Tâches planifiées » (ex-« tâches de nuit » :
+améliorer une app), « Développeur IA » (le relais : éprouver en réel ce que proposent les tâches
+planifiées, puis dérouler la feuille de route), « Prompts ». `/relais` y redirige. Routes :
+`lab-mcp/API.md` §3.12.
+
+- **Le moteur ne lance jamais Claude** : il n'écrit que dans `.lab-state/auto/` (0600, écriture
+  atomique) et appelle `auto.sh` en lecture/réglage (liste fermée `AUTO_COMMANDS`, 30 s). « Lancer un
+  passage » dépose `demande.json`, que l'unité systemd utilisateur `lab-auto-demande.path` (posée par
+  `auto.sh planifier`, **linger requis**) fait jouer sur l'hôte par `auto.sh demande` (durée 300 min).
+- **Pause** : `auto/pause` ⇒ `lancer`/`rattraper` ne lancent rien (code 0, ligne dans
+  `pause.journal`) ; `lab-doctor.sh` la dit, sans compter les nuits en pause comme une panne.
+- **Calendrier et exclusions** : surcharge dans `auto/calendrier.conf` (le dépôt reste le défaut) ;
+  une app exclue est sautée comme une app à PR ouverte, `rotation_liste` inchangée. Heures du cron et
+  réglages du relais : affichés seulement.
+- **Jetons Claude** (nuits, relais) : écriture seule, jamais rendus ni journalisés.
+- **Prompts modifiables** : surcharge dans `auto/prompts/<nom>.md` (+ `.meta.json`), **jamais dans le
+  dépôt** ; texte identique au dépôt = surcharge retirée. Marqueurs nuits `{{tache}} {{date}}
+  {{cibles}} {{fin}}`, relais `{{app}} {{depot}} {{element}} {{source}} {{phase}} {{fin}}` ; un marqueur
+  inconnu est refusé à l'écriture.
+- **Dépôt racine (`_racine`) : jamais de PR**, une issue par passage (étiquette
+  `relecture-planifiée`, champ `etat.issues`) ; l'échec de l'issue ne casse pas le passage. Le jeton
+  à portée fine doit avoir Issues:write.
+- **Relais, source `feuille`** (priorité 3) : premier lot dont le **titre** est « à faire » (le statut
+  du titre fait foi, pas « Vérifié le ») ; l'agent passe ce lot à « livré » dans sa PR.
+- Piège : `while pgrep -f <motif>` dans un `bash -c` qui contient ce motif s'attend lui-même
+  indéfiniment (essai bloqué 9 h) — `pgrep -x`, ou un motif absent de la ligne de commande.
+- Essais : `bash lab-mcp/tests/auto/run.sh`, `bash automatisation/tests/run.sh`,
+  `npm run test:engine` (lab-admin). **Non éprouvé** : unité `.path` réelle, issue réelle sur GitHub.
+
 ## Agent « relais » — délégation (chantier `chantiers/relais/`, 2026-12-06)
 
 Voie B : un agent Claude Code devient un **développeur du lab**, compte LDAP `relais`
@@ -814,6 +845,9 @@ d'emploi : `automatisation/README.md` § Relais ; routes : `lab-mcp/API.md` §3.
   service systemd utilisateur) teste comme les nuits, pousse **dans le conteneur** le commit testé
   (force sur `relais/<id>` seulement), ouvre la PR ; **la fusion humaine reste la porte**, puis
   l'auto-deploy du moteur. La protection de `main` des dépôts délégués est la vraie barrière.
+- **Source « feuille »** (automatisation-ui v3, I9) : en dernier, le premier lot « à faire » (statut du
+  titre) de `FEUILLE_DE_ROUTE.md` ; l'agent le marque `livré` dans sa PR (seule exception à « ne
+  modifie pas FEUILLE_DE_ROUTE.md »). Un lot fermé sans fusion bloque l'app : `relais.sh oublier feuille-<app>-<N>`.
 - Pièges : `docker exec` ne propage pas la mort de son client (retrouver la session par
   `docker top` et la tuer de l'hôte) ; un `LIKE '<slug>__%'` sur un nom de schéma est faux (`_` =
   joker) : préfixe exact ; ajouter un paramètre positionnel à une méthode du moteur casse les

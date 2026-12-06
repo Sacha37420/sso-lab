@@ -1,0 +1,17 @@
+# Unité systemd UTILISATEUR (contrat chantiers/automatisation-ui v1, I3) — GABARIT.
+# Installée par « bash automatisation/bin/auto.sh planifier », avec __RACINE__ remplacé par la
+# racine du dépôt du lab. Déclenchée par lab-auto-demande.path ; ne s'active pas seule.
+# auto.sh demande renomme la demande en demande.en-cours.json dès son départ (le chemin surveillé
+# disparaît), l'exécute et écrit demande-resultat.json. Durée bornée par auto.sh lui-même
+# (passage manuel : AUTO_DUREE_MANUELLE, 300 min, plus le temps des tests et des PR).
+[Unit]
+Description=Traite une demande de lab-admin (relectures de nuit, lab)
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=__RACINE__
+ExecStart=/bin/bash __RACINE__/automatisation/bin/auto.sh demande
+TimeoutStartSec=infinity
+Nice=10
+NoNewPrivileges=yes

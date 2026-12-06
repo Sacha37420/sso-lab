@@ -68,7 +68,8 @@ class H(http.server.BaseHTTPRequestHandler):
             i = {"repo": repo, "number": len(l) + 1, "title": b.get("title"), "state": "open",
                  "html_url": f"https://github.example/{repo}/issues/{len(l) + 1}"}
             l.append(i)
-            self._issues_ecrire(l, {"action": "creer", "repo": repo, "title": b.get("title"), "body": b.get("body")})
+            self._issues_ecrire(l, {"action": "creer", "repo": repo, "title": b.get("title"), "body": b.get("body"),
+                                    "labels": b.get("labels")})
             self._send(201, i)
         elif methode == "POST" and len(parts) == 6 and parts[5] == "comments":
             b = self._body()

@@ -120,6 +120,7 @@ contrôles, même objet rendu, même erreur. Correspondance :
 | `smtp_status` | — | `smtp_status` |
 | `delegations` / `delegation_put` / `delegation_delete` | `GET /delegations` · `PUT` / `DELETE /delegations/<app>/<uid>` | — (relais, §3.11) |
 | `relais` / `relais_stop` / `relais_resume` / `relais_observe` | `GET /relais` · `POST /relais/stop` · `POST /relais/resume` · `POST /relais/observe` | — (relais, §3.11) |
+| `auto` / `auto_journal` / `auto_pause_*` / `auto_calendrier_*` / `auto_exclus_put` / `auto_rotation_put` / `auto_token_put` / `auto_demande_post` / `auto_prompts` / `auto_prompt_put` / `auto_prompt_delete` | `GET /auto` · `GET /auto/passages/<id>/journal` · `PUT`/`DELETE /auto/pause` · `PUT`/`DELETE /auto/calendrier` · `PUT /auto/exclus` · `PUT /auto/rotation/<tache>` · `PUT /auto/jetons/<cible>` · `POST /auto/demandes` · `GET /auto/prompts` · `PUT`/`DELETE /auto/prompts/<nom>` | — (nuits, §3.12) |
 
 Conventions de l'entrée web :
 - corps de requête et de réponse en JSON (`Content-Type: application/json`) ; corps de requête ≤ 256 Ko
@@ -170,6 +171,9 @@ reformulé. Entrée MCP : le même objet, en JSON, dans le texte de l'erreur d'o
 | `upstream` | 502 | oauth-hub, GitHub, PostgreSQL ou lab-runner injoignable ou en refus | `service` |
 | `unavailable` | 503 | une pièce du lab manque (script, image, rôle de base non provisionné) | — |
 | `failed` | 500 | l'opération était recevable et a échoué | — |
+| `auto_unavailable` | 503 | `auto.sh` absent, en erreur ou illisible (§3.12) ; `detail` fixe | — |
+| `paused` | 409 | demande de passage alors que les nuits sont en pause (§3.12) | — |
+| `demande_en_cours` | 409 | une demande de nuit est déjà en attente ou en cours (§3.12) — distinct de `busy` | — |
 
 **Exception écrite par I9** : sur les trois routes du §3.7 (`/me/database-password`, `/me/pgadmin`),
 `not_initialized` est rendu en **403** et non en 409 — le contrat le fixe ainsi pour ces routes.
@@ -1128,6 +1132,167 @@ Ticket d'**observateur** (usage unique, 60 s) pour entrer dans l'espace du relai
 `LAB_RELAIS_UIDS` (environnement du moteur, `docker-compose.yml`) : CSV, défaut `relais`. Les uid mal
 formés, les doublons et `essai` sont ignorés ; l'ordre est gardé (le premier est « le » relais de
 `GET /relais` et `/relais/observe`).
+
+---
+
+### 3.12 Tâches de nuit (chantier « automatisation-ui », contrat v3, I5) ✅ (moteur seul, faux `auto.sh`, `tests/auto/run.sh`)
+
+**Accès** : les treize routes sont **réservées au superutilisateur** — pour tout autre appelant, relais
+compris : `403 forbidden`, `detail` « Réservé au superutilisateur. » (contrôlé avant toute lecture
+d'état ou appel d'`auto.sh`). Entrée **web seulement**, aucun outil MCP. Chaque appel et chaque refus
+laisse une ligne d'audit (`op` : `auto`, `auto_journal`, `auto_pause_put`, `auto_pause_delete`,
+`auto_calendrier_put`, `auto_calendrier_delete`, `auto_exclus_put`, `auto_rotation_put`,
+`auto_token_put`, `auto_demande_post`, `auto_prompts`, `auto_prompt_put`, `auto_prompt_delete`) — **jamais un jeton**, ni une sortie d'`auto.sh`.
+
+**Ce que le moteur fait et ne fait pas** — il ne lance jamais un passage ni Claude. Il lit et règle par
+`<racine>/automatisation/bin/auto.sh` (I2), écrit les fichiers d'I1 dans `A = <LAB_STATE_DIR>/auto`
+(pause, demande) et les jetons Claude, et c'est l'hôte (unité systemd utilisateur `lab-auto-demande`,
+I3) qui traite une demande.
+
+**Appel d'auto.sh** (`labmcp/auto.py`) : par argv fixe (`bash <racine>/automatisation/bin/auto.sh …`,
+liste fermée `AUTO_COMMANDS`, distincte de `procs.ALLOWED_SCRIPTS`), jamais de shell ; une valeur de
+l'appelant n'entre dans l'argv qu'à sa position et après validation (passage, `n`, tâche, app, nom de prompt).
+Environnement : `procs.base_env` (reparti de zéro) **plus `LAB_STATE_DIR` toujours posé** (celui du
+registre du moteur) ; stdin fermé ; délai **30 s**. Fichiers d'entrée de `calendrier ecrire` /
+`exclus ecrire` / `prompts ecrire` : `tempfile.mkstemp` dans `A/` (0600, `.entree-*.json`), supprimés par auto.sh et, s'il
+en reste, par le moteur. Écritures du moteur : 0600, fichier temporaire du même dossier puis
+`os.replace` ; dossier créé 0700 s'il manque. Les écritures passent sous un verrou du moteur (une à la fois).
+
+**Erreurs** : format habituel (§2), `{"error", "detail", "field"?}`. Codes propres à ces routes :
+
+| `error` | HTTP | Quand | `detail` |
+|---|---|---|---|
+| `auto_unavailable` | 503 | `auto.sh` absent, code ≠ 0 (hors refus), délai dépassé ou sortie qui n'est pas le JSON attendu | **fixe** : « État des nuits illisible. » (lectures) · « Les réglages des nuits n'ont pas pu être appliqués (auto.sh en erreur). » (écritures) — jamais le stderr d'auto.sh |
+| `paused` | 409 | demande `lancer`/`rattraper` alors que `A/pause` existe | « Les nuits sont en pause. » |
+| `demande_en_cours` | 409 | `A/demande.json` ou `A/demande.en-cours.json` existe | « Une demande est déjà en attente ou en cours. » |
+
+Un **refus** d'auto.sh (code 2) sur une écriture donne `400 invalid` avec `field` et, en `detail`, la
+**première ligne** de son stderr (200 caractères au plus, caractères de contrôle remplacés). `busy`
+(423) garde son seul sens : le verrou de déploiement — il n'est jamais rendu ici.
+
+#### `GET /auto` → l'état des nuits
+```json
+{"pause": null,
+ "passages": [{"tache": "securite", "date": "2026-12-05", "phase": "relecture", "statut": "fini",
+               "session_id": "…", "debut": "…", "fin": "…", "pr": ["https://github.com/…/pull/12"],
+               "detail": "", "passage": "2026-12-05-securite", "issues": []}],
+ "reglages": {"calendrier": {"source": "depot", "jours": [{"jour": 1, "tache": "securite", "cibles": "rotation:2"}, "… ×7"],
+                             "taches": ["interface", "metier-ux", "securite", "services"]},
+              "apps": ["analyse-lora", "…"], "cibles_fixes": ["_racine", "lab-admin", "…"], "exclus": [],
+              "rotations": [{"tache": "securite", "n": 2, "position": 3, "total": 12, "prochaines": ["…", "…"]}],
+              "planification": {"lancer": "0 0 * * *", "rattraper": "10 5 * * *", "fin": "05:00",
+                                "fin_rattrapage": "08:00", "duree_manuelle_min": 300, "unite_demande": true,
+                                "at": "2026-12-06T10:00:00+01:00"},
+              "relais": {"plage": "09:00-23:00", "limite_jour": 6, "session_min": 45, "scrutation_s": 300,
+                         "essai": true, "propose_jours": 14, "propose_couts": ["S"], "label_decide": "décidé",
+                         "sources": ["decision", "pr_nuit", "propose", "feuille"]}},
+ "pause_journal": [],
+ "jetons": {"nuits": {"present": true, "depose_le": "2026-12-06T14:03:00+01:00"},
+            "relais": {"present": false, "depose_le": null}},
+ "demande": null,
+ "derniere_demande": null,
+ "consommateur": "inconnu"}
+```
+- `passages` : `auto.sh etat --json 14` tel quel (`[]` si aucun) ; (v3, I8) `issues` (issues ouvertes sur
+  le dépôt racine) rendu tel quel, `[]` posé par le moteur s'il est absent (anciens passages).
+- `reglages` : `auto.sh reglages --json` **sans** `pause` ni `pause_journal` ; (v3, I10) `planification`
+  (`null` tant que `auto.sh planifier` n'a pas tourné) et `relais` y sont relayés **tels quels**, en
+  lecture seule ; `pause_journal` (20
+  dernières lignes de `A/pause.journal`) est remonté au premier niveau.
+- `pause` : relue par le moteur dans `A/pause` — `{"by", "at", "reason"}` ; un fichier illisible est
+  rendu `{"by": "", "at": <sa date de modification>, "reason": ""}` (c'est son existence qui met en pause).
+- `jetons.*.depose_le` : date de modification du fichier (`A/claude-token`, `<LAB_STATE_DIR>/relais/claude-token`) ;
+  le contenu n'est **jamais** lu.
+- `demande` : `A/demande.json` ⇒ `etat: "en_attente"`, sinon `A/demande.en-cours.json` ⇒ `"en_cours"` ;
+  champs `id, type, tache, by, at` recopiés (`null` si le fichier est illisible), plus `etat`.
+- `derniere_demande` : `A/demande-resultat.json` **tel quel** (objet JSON de 64 Kio au plus, sinon `null`).
+- `consommateur` : toujours `"inconnu"` (le moteur ne voit pas systemd).
+- `503 auto_unavailable` si l'un des deux appels à auto.sh échoue.
+
+#### `GET /auto/passages/<passage>/journal?n=<1..2000>` → `auto.sh journal <passage> [n]` tel quel
+```json
+{"passage": "2026-12-05-securite", "lignes": ["…"], "tronque": true}
+```
+`n` absent ⇒ non transmis (défaut d'auto.sh : 400). `<passage>` hors
+`^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z][a-z0-9-]{0,40}$` ⇒ `404 not_found` « Passage inconnu. » **sans
+appel** ; passage inexistant (code 2 d'auto.sh) ⇒ même `404`. `n` invalide ⇒ `400 invalid`, `field: "n"`.
+
+#### `PUT /auto/pause` — corps `{"reason": "…"}` facultatif → `{"pause": {"by", "at", "reason"}}`
+Écrit `A/pause` (I1). `at` : ISO 8601 avec fuseau. `reason` : chaîne de 200 caractères au plus (contrôles
+→ espaces, bords retirés) ; absente ou `null` ⇒ `""` ; sinon `400 invalid`, `field: "reason"`, rien
+n'est écrit. **Déjà en pause** ⇒ `200` avec la pause existante, non réécrite. La pause n'interrompt pas un
+passage en cours.
+
+#### `DELETE /auto/pause` → `{"pause": null}` — idempotent.
+
+#### `PUT /auto/calendrier` — `{"jours": [7 × {"jour", "tache", "cibles"}]}` → `<reglages>` (sortie complète d'I2)
+Le moteur vérifie la **forme** (7 objets, clés parmi `jour`/`tache`/`cibles`, valeurs chaîne, entier ou
+`null`) — sinon `400 invalid`, `field: "jours"`, sans appel — puis écrit le fichier d'entrée
+`{"jours": …, "by": <uid>, "at": <iso>}` et appelle `auto.sh calendrier ecrire <fichier>`, qui juge le
+fond. Refus d'auto.sh ⇒ `400 invalid`, `field: "jours"`, `detail` = sa première ligne de stderr.
+
+#### `DELETE /auto/calendrier` → `<reglages>` — `auto.sh calendrier depot` (retour au calendrier du dépôt).
+
+#### `PUT /auto/exclus` — `{"apps": ["…"]}` → `<reglages>`
+Forme : liste (200 au plus) de noms `^[a-z_][a-z0-9_-]{0,62}$`, sinon `400`, `field: "apps"`, sans appel ;
+puis `auto.sh exclus ecrire <fichier>` ; refus ⇒ `400`, `field: "apps"`, `detail` d'auto.sh.
+
+#### `PUT /auto/rotation/<tache>` — `{"app": "…"}` → `<reglages>`
+Le moteur relit `reglages --json` : `<tache>` absente de `reglages.rotations[].tache` (ou mal formée) ⇒
+`400 invalid`, `field: "tache"`, **sans** appeler `auto.sh rotation`. `app` mal formée ⇒ `400`,
+`field: "app"`, sans appel. Puis `auto.sh rotation <tache> <app> --json` ; refus (app inconnue,
+« app exclue ») ⇒ `400 invalid`, `field: "app"`, `detail` d'auto.sh.
+
+#### `GET /auto/prompts` (v3) → `auto.sh prompts --json` (I7) tel quel
+```json
+{"marqueurs": {"nuits": [{"nom": "tache", "sens": "nom de la tâche"}, "…"],
+               "relais": [{"nom": "app", "sens": "projet délégué"}, "…"]},
+ "prompts": [{"nom": "securite.md", "famille": "nuits", "role": "tache", "tache": "securite",
+              "source_relais": null, "origine": "reglage", "texte": "…", "texte_depot": "…",
+              "marqueurs": ["cibles", "fin"], "modifie_le": "2026-12-06T14:03:00+01:00", "par": "sacha"}]}
+```
+`503 auto_unavailable` « État des nuits illisible. » si auto.sh échoue.
+
+#### `PUT /auto/prompts/<nom>` (v3) — `{"texte": "…"}` → `prompts --json` après écriture
+`<nom>` hors `^[a-z0-9_][a-z0-9_-]{0,40}\.md$` ⇒ `404 not_found` « Prompt inconnu. » **sans appel**.
+`texte` qui n'est pas une chaîne (ou dépasse 200 000 caractères, simple garde de forme ; la vraie borne,
+60 000, est jugée par auto.sh) ⇒ `400 invalid`, `field: "texte"`, sans appel. Corps admis jusqu'à 1 Mio
+sur cette route. Puis fichier d'entrée `{"nom", "texte", "by": <uid>, "at": <iso>}` et
+`auto.sh prompts ecrire <fichier>`. Code 2 : première ligne de stderr commençant par « prompt inconnu »
+(nom absent du dépôt — pas de création de tâche par l'interface) ⇒ `404 not_found` « Prompt inconnu. » ;
+autre refus (marqueur inconnu, texte vide, trop long…) ⇒ `400 invalid`, `field: "texte"`, `detail` = cette
+première ligne. Autre échec ⇒ `503 auto_unavailable` (texte fixe des écritures). Un texte identique au
+dépôt supprime la surcharge (I7, côté auto.sh).
+
+#### `DELETE /auto/prompts/<nom>` (v3) → `prompts --json` — revenir au texte du dépôt
+`auto.sh prompts depot <nom>`. Nom mal formé (sans appel) ou inconnu (code 2) ⇒ `404 not_found`
+« Prompt inconnu. ». Autre échec ⇒ `503`.
+
+#### `PUT /auto/jetons/<nuits|relais>` — `{"token": "…"}` → `{"cible", "present": true, "depose_le"}`
+```json
+{"cible": "nuits", "present": true, "depose_le": "2026-12-06T14:03:00+01:00"}
+```
+Accepté : `^sk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{20,400}$` après retrait des blancs de bord. Écrit
+`A/claude-token` (`nuits`) ou `<LAB_STATE_DIR>/relais/claude-token` (`relais`) : le jeton suivi d'un
+retour à la ligne, 0600, atomique. **Écriture seule** : le jeton n'est jamais rendu, journalisé (ni par
+l'audit ni par une trace d'exception), ni passé en argument d'une commande. Refus :
+`400 {"error": "invalid", "field": "token", "detail": "Jeton Claude attendu (claude setup-token)."}`
+(sans écho de la valeur) ; `<cible>` autre ⇒ `404 not_found` « Cible inconnue. ».
+
+#### `POST /auto/demandes` — `{"type": "lancer"|"rattraper"|"verifier"|"verifier-relais", "tache"?: "<t>"}` → **`202`**
+```json
+{"demande": {"id": "3f2a…(32 hex)", "type": "lancer", "tache": "securite", "by": "sacha",
+             "at": "2026-12-06T14:03:00+01:00", "etat": "en_attente"}}
+```
+Écrit `A/demande.json` (I1, 0600, atomique, sans `etat`). Contrôles, dans cet ordre :
+1. `type` hors liste ⇒ `400`, `field: "type"` ;
+2. `tache` (non `null`) pour un autre type que `lancer`, mal formée, ou absente de
+   `reglages.calendrier.taches` ⇒ `400`, `field: "tache"` ; absente ou `null` ⇒ `"tache": null` ;
+3. sous le verrou du moteur (deux POST simultanés : une seule demande) — demande en attente ou en cours
+   ⇒ `409 demande_en_cours` ;
+4. `lancer`/`rattraper` alors que `A/pause` existe ⇒ `409 paused` (`verifier*` restent possibles).
+
+Le traitement (I3) est fait par l'hôte ; son résultat apparaît dans `GET /auto` (`derniere_demande`).
 
 ---
 

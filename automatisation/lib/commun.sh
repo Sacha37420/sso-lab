@@ -30,11 +30,30 @@ export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
 umask 077
 
 # ── Réglages (tous surchargeables par l'environnement, pour les essais) ───────
+AUTO_DIR_PROMPTS_FORCE="${AUTO_DIR_PROMPTS:-}"
 : "${AUTO_DIR_PROMPTS:=$AUTO_DIR/prompts}"
-: "${AUTO_CALENDRIER:=$AUTO_DIR/calendrier.conf}"
 : "${AUTO_SCHEMA:=$AUTO_DIR/schema-resume.json}"
 : "${AUTO_STATE:=$(registry_state_dir)/auto}"
-: "${AUTO_WORK:=$HOME/lab-work/auto}"
+: "${AUTO_WORK:=${HOME:-/tmp}/lab-work/auto}"
+# Calendrier effectif (contrat automatisation-ui v1, I2) : AUTO_CALENDRIER explicite (essais) >
+# <AUTO_STATE>/calendrier.conf (réglé depuis lab-admin) > automatisation/calendrier.conf du dépôt.
+# Recalculé par calendrier_effectif après une écriture ; exporté seulement s'il est explicite.
+AUTO_CALENDRIER_FORCE="${AUTO_CALENDRIER:-}"
+AUTO_CALENDRIER_DEPOT="$AUTO_DIR/calendrier.conf"
+calendrier_effectif() {
+  if [[ -n "$AUTO_CALENDRIER_FORCE" ]]; then AUTO_CALENDRIER="$AUTO_CALENDRIER_FORCE"
+  elif [[ -f "$AUTO_STATE/calendrier.conf" ]]; then AUTO_CALENDRIER="$AUTO_STATE/calendrier.conf"
+  else AUTO_CALENDRIER="$AUTO_CALENDRIER_DEPOT"; fi
+}
+calendrier_effectif
+[[ -n "$AUTO_CALENDRIER_FORCE" ]] && export AUTO_CALENDRIER
+# Surcharges des prompts (contrat automatisation-ui v3, I7) : <AUTO_STATE>/prompts/<nom>.md, écrites
+# depuis lab-admin ; texte effectif = surcharge sinon dépôt. AUTO_DIR_PROMPTS explicite (essais) les
+# ignore, sauf AUTO_PROMPTS_SURCHARGES explicite. Exporté : un passage lancé par « demande » suit.
+if [[ -z "${AUTO_PROMPTS_SURCHARGES+x}" ]]; then
+  if [[ -n "$AUTO_DIR_PROMPTS_FORCE" ]]; then AUTO_PROMPTS_SURCHARGES=""; else AUTO_PROMPTS_SURCHARGES="$AUTO_STATE/prompts"; fi
+fi
+export AUTO_PROMPTS_SURCHARGES
 : "${AUTO_IMAGE:=lab-workspace:latest}"
 : "${AUTO_MODEL:=opus}"
 : "${AUTO_BRIDGE_PREFIX:=lws}"
@@ -51,7 +70,7 @@ umask 077
 : "${AUTO_DISQUE_MIN_GO:=10}"
 : "${AUTO_TACHES_CONTEXTE:=services}"
 : "${AUTO_DOCTOR_CMD:=bash $LAB_ROOT/scripts/lab-doctor.sh --quick}"
-export AUTO_DIR_PROMPTS AUTO_CALENDRIER AUTO_SCHEMA AUTO_STATE AUTO_WORK AUTO_IMAGE AUTO_MODEL \
+export AUTO_DIR_PROMPTS AUTO_SCHEMA AUTO_STATE AUTO_WORK AUTO_IMAGE AUTO_MODEL \
        AUTO_BRIDGE_PREFIX AUTO_FIN AUTO_FIN_RATTRAPAGE AUTO_REMOTE_BASE AUTO_GITHUB_API AUTO_SMTP_ENV \
        AUTO_TEST_TIMEOUT AUTO_BUILD_TIMEOUT AUTO_FRONT_TIMEOUT AUTO_FRONT_CMD AUTO_LOCK_TIMEOUT \
        AUTO_DISQUE_MIN_GO AUTO_TACHES_CONTEXTE AUTO_DOCTOR_CMD
@@ -111,7 +130,8 @@ filtrer_fichier() {
 # Valeurs à ne jamais publier ni journaliser (outils.py secrets-collecter) : clés secrètes et
 # adresses de tous les .env du lab, et les deux jetons. AUTO_PRIV : dossier privé (700) du
 # processus, supprimé en sortie.
-secrets_preparer() {
+secrets_preparer() {  # secrets_preparer [fichier de jeton supplémentaire…]
+  local extra=("$@")
   AUTO_PRIV="$(mktemp -d "${TMPDIR:-/tmp}/lab-auto.XXXXXX")"
   AUTO_SECRETS="$AUTO_PRIV/secrets.jsonl"
   local fichiers=() d
@@ -120,7 +140,7 @@ secrets_preparer() {
     [[ -f "$d" ]] && fichiers+=("$d")
   done
   while IFS= read -r d; do fichiers+=("$d/.env"); done < <(registry_dirs_with .env)
-  py secrets-collecter "$AUTO_SECRETS" "${fichiers[@]}" -- "$AUTO_TOKEN_CLAUDE" "$AUTO_TOKEN_GITHUB" \
+  py secrets-collecter "$AUTO_SECRETS" "${fichiers[@]}" -- "$AUTO_TOKEN_CLAUDE" "$AUTO_TOKEN_GITHUB" "${extra[@]}" \
     || : > "$AUTO_SECRETS"
   export AUTO_SECRETS AUTO_PRIV
 }
@@ -157,13 +177,50 @@ cible_depot() {
 
 # Apps de la rotation (I6) : apps du superutilisateur, triées, qui ont leur propre dépôt git
 # (une entrée .git dans leur dossier) et un origin GitHub.
+# Même résultat que « cible_depot <app> » pour chaque app, mais .gitmodules lu une fois et les
+# URL validées en un seul appel (reglages --json doit répondre en < 10 s dans le conteneur du moteur).
 rotation_liste() {
-  local a
+  local a k v dir rel url gd paires=()
+  declare -A chemin_url=() vu=() url_de=()
+  if [[ -f "$LAB_ROOT/.gitmodules" ]]; then
+    while read -r k v; do
+      case "$k" in *.url) url_de["${k%.url}"]="$v" ;; esac
+    done < <(x 10 git config --file "$LAB_ROOT/.gitmodules" --get-regexp '^submodule\..*\.url$' 2>/dev/null)
+    while read -r k v; do
+      [[ -n "${vu[$v]:-}" ]] && continue          # premier sous-module de ce chemin, comme cible_depot
+      vu["$v"]=1; chemin_url["$v"]="${url_de[${k%.path}]:-}"
+    done < <(x 10 git config --file "$LAB_ROOT/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null)
+  fi
   while IFS= read -r a; do
-    [[ -e "$(registry_app_dir "$a")/.git" ]] || continue
-    cible_depot "$a" > /dev/null 2>&1 || continue
-    printf '%s\n' "$a"
+    dir="$(registry_app_dir "$a")" || continue
+    [[ -e "$dir/.git" ]] || continue
+    rel="${dir#"$LAB_ROOT"/}"; url="${chemin_url[$rel]:-}"
+    if [[ -z "$url" ]]; then
+      if [[ -f "$dir/.git" ]]; then
+        gd="$(sed -n 's/^gitdir: //p' "$dir/.git" | head -1)"; [[ "$gd" == /* ]] || gd="$dir/$gd"
+      else gd="$dir/.git"; fi
+      [[ -f "$gd/config" ]] && url="$(x 10 git config --file "$gd/config" --get remote.origin.url 2>/dev/null)"
+    fi
+    paires+=("$a" "$url")
   done < <(registry_apps_of "$(registry_superuser)" | LC_ALL=C sort)
+  (( ${#paires[@]} )) && py liens-github "${paires[@]}"
+  return 0
+}
+
+# Exclusions (contrat automatisation-ui v1, I2) : <AUTO_STATE>/exclus, une app par ligne, écrit
+# par lab-admin. Une app exclue est sautée au choix des cibles d'une rotation, comme une app à PR
+# ouverte ; rotation_liste n'en tient pas compte (les positions enregistrées gardent leur sens).
+app_exclue() { [[ -f "$AUTO_STATE/exclus" ]] && py exclu "$AUTO_STATE" "$1"; }
+
+# Pause des nuits (I1) : <AUTO_STATE>/pause, écrit par le moteur. Présent ⇒ lancer et rattraper
+# n'ouvrent aucun passage ; une ligne dans pause.journal, code 0.
+nuits_en_pause() { [[ -e "$AUTO_STATE/pause" || -L "$AUTO_STATE/pause" ]]; }
+pause_refuser() {
+  mkdir -p "$AUTO_STATE"; chmod 700 "$AUTO_STATE" 2>/dev/null
+  local qui; qui="$(py pause-noter "$AUTO_STATE")"
+  echo "nuits en pause : rien lancé"
+  echo "(pause posée ${qui:-par ?} ; elle se lève dans lab-admin, page Automatisation)" >&2
+  exit 0
 }
 
 # Nom du dossier de montage d'une cible : /work/<nom> (_racine ⇒ dev).

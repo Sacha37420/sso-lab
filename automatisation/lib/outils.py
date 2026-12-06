@@ -25,6 +25,7 @@ import stat
 import string
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -143,7 +144,7 @@ def cmd_tache_cibles(args: list[str]) -> None:
 
 # ─── I6 : etat.json ────────────────────────────────────────────────────────────
 
-ETAT_CHAMPS = ("tache", "date", "phase", "statut", "session_id", "debut", "fin", "pr", "detail")
+ETAT_CHAMPS = ("tache", "date", "phase", "statut", "session_id", "debut", "fin", "pr", "detail", "issues")
 PHASES = {"principale", "suite", "correction", "reprise"}
 STATUTS = {"en_cours", "fini", "limite", "echec", "refuse", "manque", "auth"}
 
@@ -152,20 +153,22 @@ def cmd_etat(args: list[str]) -> None:
     """etat <fichier> [k=v]… [pr+=url] [debut=maintenant] [fin=maintenant] — fusion atomique."""
     path, sets = args[0], args[1:]
     etat = {"tache": "", "date": "", "phase": "principale", "statut": "en_cours",
-            "session_id": "", "debut": "", "fin": "", "pr": [], "detail": ""}
+            "session_id": "", "debut": "", "fin": "", "pr": [], "detail": "", "issues": []}
     if os.path.exists(path):
         try:
             etat.update(json.loads(lire_sur(path, 1 << 20)))
         except (OSError, ValueError):
             pass
     for s in sets:
-        if s.startswith("pr+="):
-            url = s[4:]
-            if url and url not in etat["pr"]:
-                etat["pr"].append(url)
+        if s.startswith("pr+=") or s.startswith("issues+="):
+            k, _, url = s.partition("+=")
+            if not isinstance(etat.get(k), list):
+                etat[k] = []
+            if url and url not in etat[k]:
+                etat[k].append(url)
             continue
         k, _, v = s.partition("=")
-        if k not in ETAT_CHAMPS or k == "pr":
+        if k not in ETAT_CHAMPS or k in ("pr", "issues"):
             die(f"champ d'état inconnu : {k}", 2)
         if v == "maintenant" and k in ("debut", "fin"):
             v = maintenant()
@@ -202,6 +205,7 @@ def cmd_etat_liste(args: list[str]) -> None:
                 try:
                     e = json.loads(lire_sur(p, 1 << 20))
                     e["passage"] = d
+                    e.setdefault("issues", [])        # I8 : absent des anciens passages
                     items.append(e)
                 except (OSError, ValueError):
                     continue
@@ -853,13 +857,28 @@ def cmd_json_champ(args: list[str]) -> None:
     print(v)
 
 
+def lien_github(url: str) -> str | None:
+    m = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                     r"([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?", url.strip())
+    if not m or ".." in m.group(2):
+        return None
+    return f"{m.group(1)}/{m.group(2)}"
+
+
 def cmd_lien_github(args: list[str]) -> None:
     """lien-github <url> → « propriétaire/dépôt » d'une URL GitHub https ou ssh ; code 1 sinon."""
-    m = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
-                     r"([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?", args[0].strip())
-    if not m or ".." in m.group(2):
+    d = lien_github(args[0])
+    if d is None:
         sys.exit(1)
-    print(f"{m.group(1)}/{m.group(2)}")
+    print(d)
+
+
+def cmd_liens_github(args: list[str]) -> None:
+    """liens-github <cible> <url> [<cible> <url>]… → les cibles dont l'URL est un dépôt GitHub,
+    dans l'ordre (rotation_liste en un seul appel au lieu d'un par app)."""
+    for c, u in zip(args[0::2], args[1::2]):
+        if u and lien_github(u) is not None:
+            print(c)
 
 
 # ─── contrôle statique : un timeout sur chaque commande externe (I7) ───────────
@@ -905,6 +924,682 @@ def cmd_lint_timeout(args: list[str]) -> None:
                     print(f"{f}:{n} : {mot} sans timeout")
 
 
+# ─── chantier automatisation-ui (contrat v1, I1–I3) : réglages, pause, demandes ─
+
+UID_RE = re.compile(r"^[a-z][a-z0-9]{1,30}$")
+ISO_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?$")
+PASSAGE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z][a-z0-9-]{0,40}$")
+DEMANDE_TYPES = ("lancer", "rattraper", "verifier", "verifier-relais")
+CONTROLE_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def refus(msg: str, code: int = 2) -> None:
+    """Erreur lue par le moteur (I2) : une ligne lisible, ≤ 200 car., sans chemin ni secret."""
+    print(" ".join(msg.split())[:200], file=sys.stderr)
+    sys.exit(code)
+
+
+def propre(v, n: int = 200) -> str:
+    """Texte d'un fichier écrit par le moteur, pour un journal ou une sortie JSON : sans caractère
+    de contrôle, une ligne, borné."""
+    return CONTROLE_RE.sub(" ", str(v)).replace("\n", " ")[:n]
+
+
+def lire_json_sur(path: str, maxbytes: int):
+    return json.loads(lire_sur(path, maxbytes).decode("utf-8"))
+
+
+def dans_dossier(path: str, dossier: str) -> bool:
+    """Fichier d'entrée posé par le moteur : directement dans A/, fichier ordinaire, pas un lien."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return (stat.S_ISREG(st.st_mode)
+            and os.path.realpath(os.path.dirname(os.path.abspath(path))) == os.path.realpath(dossier))
+
+
+def supprimer(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def taches_connues(prompts: str) -> list[str]:
+    """prompts/<t>.md hors _*.md, *-suite.md et relais-*.md (prompts de l'agent relais, pas des
+    tâches de nuit), nom au format d'une tâche, triées."""
+    try:
+        noms = os.listdir(prompts)
+    except OSError:
+        return []
+    out = []
+    for f in noms:
+        if not f.endswith(".md") or f.startswith("_") or f.endswith("-suite.md") or f.startswith("relais-"):
+            continue
+        t = f[:-3]
+        if TACHE_RE.fullmatch(t) and os.path.isfile(os.path.join(prompts, f)):
+            out.append(t)
+    return sorted(out)
+
+
+def lire_lignes(path: str, maxbytes: int = 1 << 20) -> list[str]:
+    try:
+        return lire_sur(path, maxbytes).decode("utf-8", "replace").splitlines()
+    except (OSError, ValueError):
+        return []
+
+
+def lire_pause(etat: str):
+    p = os.path.join(etat, "pause")
+    if not os.path.lexists(p):
+        return None
+    try:
+        o = lire_json_sur(p, 64 * 1024)
+    except (OSError, ValueError):
+        o = {}
+    if not isinstance(o, dict):
+        o = {}
+    return {k: propre(o.get(k) or "", 200) for k in ("by", "at", "reason")}
+
+
+def lire_exclus(etat: str) -> list[str]:
+    return sorted({l.strip() for l in lire_lignes(os.path.join(etat, "exclus"), 64 * 1024)
+                   if CIBLE_RE.fullmatch(l.strip() or "-")})
+
+
+def separer(args: list[str], *noms: str) -> tuple[list[str], dict[str, list[str]]]:
+    """args positionnels puis « --nom a b c » répétés."""
+    pos, listes, cur = [], {n: [] for n in noms}, None
+    for a in args:
+        if a.startswith("--") and a[2:] in listes:
+            cur = a[2:]
+        elif cur is None:
+            pos.append(a)
+        else:
+            listes[cur].append(a)
+    return pos, listes
+
+
+def cmd_reglages(args: list[str]) -> None:
+    """reglages <calendrier effectif> <dossier prompts> <dossier d'état A> --apps … --fixes …
+    → document I2 « reglages --json » sur stdout."""
+    (cal, prompts, etat), l = separer(args, "apps", "fixes", "relais")
+    apps, fixes = l["apps"], sorted(set(l["fixes"]))
+    try:
+        jours = lire_calendrier(cal)
+    except ValueError:
+        refus("Calendrier illisible.", 1)
+    exclus = lire_exclus(etat)
+    rotations, vus = [], set()
+    for j in sorted(jours):
+        t, spec = jours[j]
+        m = re.fullmatch(r"rotation:([0-9]+)", spec)
+        if not m or t in vus:
+            continue
+        vus.add(t)
+        n, total = int(m.group(1)), len(apps)
+        try:
+            idx = int(lire_sur(os.path.join(etat, f"rotation-{t}"), 64).decode().strip())
+        except (OSError, ValueError):
+            idx = 0
+        pos = idx % total if total else 0
+        prochaines = []
+        for k in range(total):
+            a = apps[(pos + k) % total]
+            if a in exclus:
+                continue
+            if len(prochaines) >= n:
+                break
+            prochaines.append(a)
+        rotations.append({"tache": t, "n": n, "position": pos, "total": total, "prochaines": prochaines})
+    rotations.sort(key=lambda r: r["tache"])
+    doc = {
+        "calendrier": {
+            "source": "reglage" if os.path.lexists(os.path.join(etat, "calendrier.conf")) else "depot",
+            "jours": [{"jour": j, "tache": jours[j][0] if j in jours else None,
+                       "cibles": jours[j][1] if j in jours else None} for j in range(1, 8)],
+            "taches": taches_connues(prompts),
+        },
+        "apps": apps,
+        "cibles_fixes": fixes,
+        "exclus": exclus,
+        "rotations": rotations,
+        "pause": lire_pause(etat),
+        "pause_journal": [propre(x, 400) for x in lire_lignes(os.path.join(etat, "pause.journal"))[-20:]],
+        "planification": lire_planification(etat),
+        "relais": relais_conf(l["relais"][0]) if l["relais"] else relais_conf(""),
+    }
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+
+
+def cmd_journal(args: list[str]) -> None:
+    """journal <dossier runs> <passage> [n] → {"passage","lignes","tronque"} (n dernières lignes)."""
+    runs, pid = args[0], args[1]
+    n = 400
+    if len(args) > 2:
+        if not re.fullmatch(r"[0-9]{1,4}", args[2]) or not 1 <= int(args[2]) <= 2000:
+            refus("Nombre de lignes attendu entre 1 et 2000.")
+        n = int(args[2])
+    if not PASSAGE_RE.fullmatch(pid) or not os.path.isdir(os.path.join(runs, pid)) \
+       or os.path.islink(os.path.join(runs, pid)):
+        refus("passage inconnu")
+    p = os.path.join(runs, pid, "journal.txt")
+    lignes: list[str] = []
+    tronque = False
+    if os.path.lexists(p):
+        try:
+            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            refus("Journal illisible.", 1)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                refus("Journal illisible.", 1)
+            borne = 4 << 20                     # au plus 4 Mio lus, en fin de fichier
+            debut = max(0, st.st_size - borne)
+            os.lseek(fd, debut, os.SEEK_SET)
+            data = b""
+            while len(data) < borne:
+                b = os.read(fd, 65536)
+                if not b:
+                    break
+                data += b
+        finally:
+            os.close(fd)
+        tout = data.decode("utf-8", "replace").splitlines()
+        if debut > 0 and tout:
+            tout = tout[1:]                     # première ligne coupée
+        tronque = debut > 0 or len(tout) > n
+        lignes = [CONTROLE_RE.sub("", x) for x in tout[-n:]]
+    print(json.dumps({"passage": pid, "lignes": lignes, "tronque": tronque}, ensure_ascii=False))
+
+
+ENTETE_CAL = """# Calendrier des relectures de nuit RÉGLÉ depuis lab-admin (contrat automatisation-ui v1, I2).
+# Remplace automatisation/calendrier.conf du dépôt tant que ce fichier existe ;
+# « auto.sh calendrier depot » (ou « Revenir au calendrier du dépôt » dans lab-admin) le supprime.
+# Format : <jour ISO 1-7> <tache> <cibles> — voir automatisation/calendrier.conf.
+"""
+
+
+def cmd_calendrier_ecrire(args: list[str]) -> None:
+    """calendrier-ecrire <fichier JSON> <dossier d'état A> <dossier prompts> --fixes … — valide,
+    écrit A/calendrier.conf atomiquement ; <fichier> supprimé dans tous les cas (s'il est dans A/)."""
+    (src, etat, prompts), l = separer(args, "fixes")
+    fixes = set(l["fixes"])
+    if not dans_dossier(src, etat):
+        refus("Fichier d'entrée absent ou hors du dossier d'état.")
+    try:
+        try:
+            o = lire_json_sur(src, 64 * 1024)
+        except (OSError, ValueError):
+            refus("JSON illisible.")
+        taches = set(taches_connues(prompts))
+        if not isinstance(o, dict) or not isinstance(o.get("jours"), list) or len(o["jours"]) != 7:
+            refus("« jours » : sept jours attendus.")
+        lignes, vus = [], set()
+        for e in o["jours"]:
+            if not isinstance(e, dict) or set(e) - {"jour", "tache", "cibles"}:
+                refus("« jours » : chaque jour est {jour, tache, cibles}.")
+            j, t, c = e.get("jour"), e.get("tache"), e.get("cibles")
+            if type(j) is not int or not 1 <= j <= 7 or j in vus:
+                refus("« jours » : chaque jour de 1 à 7, une fois chacun.")
+            vus.add(j)
+            if t is None and c is None:
+                continue
+            if t is None or c is None:
+                refus(f"Jour {j} : tâche et cibles vont ensemble (toutes deux vides, ou toutes deux remplies).")
+            if not isinstance(t, str) or t not in taches:
+                refus(f"Jour {j} : tâche inconnue.")
+            if not isinstance(c, str):
+                refus(f"Jour {j} : cibles invalides.")
+            m = re.fullmatch(r"rotation:([0-9]{1,2})", c)
+            if m:
+                if not 1 <= int(m.group(1)) <= 5:
+                    refus(f"Jour {j} : rotation de 1 à 5 apps.")
+            else:
+                noms = c.split(",")
+                if not c or any(x not in fixes for x in noms):
+                    refus(f"Jour {j} : cibles « rotation:N » ou liste d'apps connues séparées par des virgules.")
+                if len(set(noms)) != len(noms):
+                    refus(f"Jour {j} : cible en double.")
+            lignes.append((j, t, c))
+        by, at = o.get("by"), o.get("at")
+        if by is not None and (not isinstance(by, str) or not UID_RE.fullmatch(by)):
+            refus("« by » : uid attendu.")
+        if at is not None and (not isinstance(at, str) or not ISO_RE.fullmatch(at)):
+            refus("« at » : date ISO 8601 attendue.")
+        entete = "# écrit depuis lab-admin" + (f" par {by}" if by else "") + (f" le {at}" if at else "") + "\n"
+        texte = entete + ENTETE_CAL + "".join(f"{j} {t} {c}\n" for j, t, c in sorted(lignes))
+        dest = os.path.join(etat, "calendrier.conf")
+        tmp = os.path.join(etat, f".calendrier.conf.verif{os.getpid()}")
+        ecrire_atomique(tmp, texte)
+        try:
+            lire_calendrier(tmp)            # le fichier écrit doit se relire au format I2
+        except ValueError:
+            supprimer(tmp)
+            refus("Calendrier refusé.")
+        os.replace(tmp, dest)
+    finally:
+        supprimer(src)
+
+
+def cmd_exclus_ecrire(args: list[str]) -> None:
+    """exclus-ecrire <fichier JSON> <dossier d'état A> --apps … — écrit A/exclus (une app par
+    ligne) ; <fichier> supprimé dans tous les cas (s'il est dans A/)."""
+    (src, etat), l = separer(args, "apps")
+    apps = set(l["apps"])
+    if not dans_dossier(src, etat):
+        refus("Fichier d'entrée absent ou hors du dossier d'état.")
+    try:
+        try:
+            o = lire_json_sur(src, 64 * 1024)
+        except (OSError, ValueError):
+            refus("JSON illisible.")
+        if not isinstance(o, dict) or not isinstance(o.get("apps"), list):
+            refus("« apps » : liste d'apps attendue.")
+        if any(not isinstance(a, str) or a not in apps for a in o["apps"]):
+            refus("« apps » : chaque nom doit être une app de la rotation.")
+        ex = sorted(set(o["apps"]))
+        dest = os.path.join(etat, "exclus")
+        if ex:
+            ecrire_atomique(dest, "".join(a + "\n" for a in ex))
+        else:
+            supprimer(dest)
+    finally:
+        supprimer(src)
+
+
+def cmd_exclu(args: list[str]) -> None:
+    """exclu <dossier d'état A> <app> → code 0 si l'app est exclue."""
+    sys.exit(0 if args[1] in lire_exclus(args[0]) else 1)
+
+
+def pause_qui(etat: str) -> str:
+    p = lire_pause(etat) or {"by": "", "at": ""}
+    return f"par {p['by'] or '?'} le {p['at'] or '?'}"
+
+
+def cmd_pause_qui(args: list[str]) -> None:
+    """pause-qui <dossier d'état A> → « par <by> le <at> » ; code 1 si les nuits ne sont pas en pause."""
+    if lire_pause(args[0]) is None:
+        sys.exit(1)
+    print(pause_qui(args[0]))
+
+
+def cmd_pause_noter(args: list[str]) -> None:
+    """pause-noter <dossier d'état A> — une ligne « nuits en pause » dans A/pause.journal
+    (0600, 100 dernières lignes) ; rend « par <by> le <at> » sur stdout."""
+    etat = args[0]
+    qui = pause_qui(etat)
+    ligne = f"[{dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ‖ nuits en pause ({qui}) : rien lancé"
+    j = os.path.join(etat, "pause.journal")
+    anciennes = lire_lignes(j)
+    try:
+        ecrire_atomique(j, "\n".join((anciennes + [ligne])[-100:]) + "\n")
+    except OSError:
+        pass
+    print(qui)
+
+
+def demande_valeur(v):
+    return propre(v, 100) if isinstance(v, str) else None
+
+
+def cmd_demande_lire(args: list[str]) -> None:
+    """demande-lire <A/demande.en-cours.json> → « type<TAB>tache » ; code 2 si demande invalide."""
+    try:
+        o = lire_json_sur(args[0], 16 * 1024)
+    except (OSError, ValueError):
+        sys.exit(2)
+    if not isinstance(o, dict) or o.get("type") not in DEMANDE_TYPES:
+        sys.exit(2)
+    t = o.get("tache")
+    if o["type"] != "lancer" or t is None or t == "":
+        t = ""
+    elif not isinstance(t, str) or not TACHE_RE.fullmatch(t):
+        sys.exit(2)
+    print(f"{o['type']}\t{t}")
+
+
+def cmd_demande_resultat(args: list[str]) -> None:
+    """demande-resultat <demande> <sortie brute> <secrets> <résultat> <debut> <code> — écrit
+    A/demande-resultat.json (0600, atomique) : champs recopiés de la demande, sortie filtrée
+    (secrets, ANSI, contrôles), ≤ 8 Kio, dernières lignes."""
+    dem, brute, sec, dest, debut, code = args
+    try:
+        o = lire_json_sur(dem, 16 * 1024)
+        if not isinstance(o, dict):
+            o = {}
+    except (OSError, ValueError):
+        o = {}
+    try:
+        texte = lire_sur(brute, 64 << 20).decode("utf-8", "replace") if os.path.exists(brute) else ""
+    except (OSError, ValueError):
+        texte = ""
+    if len(texte) > (1 << 20):
+        texte = texte[-(1 << 20):]
+    texte = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", texte)
+    texte = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b.", "", texte)
+    texte = filtrer(texte.replace("\r\n", "\n").replace("\r", "\n"), charger_secrets(sec))[0]
+    texte = CONTROLE_RE.sub("", texte.replace("\t", "    "))
+    b = texte.encode("utf-8")
+    if len(b) > 8192:
+        texte = b[-8192:].decode("utf-8", "ignore")
+        texte = texte.split("\n", 1)[1] if "\n" in texte else texte
+    res = {
+        "id": demande_valeur(o.get("id")), "type": demande_valeur(o.get("type")),
+        "tache": demande_valeur(o.get("tache")), "by": demande_valeur(o.get("by")),
+        "at": demande_valeur(o.get("at")),
+        "debut": debut, "fin": maintenant(), "code": int(code), "sortie": texte,
+    }
+    ecrire_atomique(dest, json.dumps(res, ensure_ascii=False) + "\n")
+
+
+def cmd_maintenant(_args: list[str]) -> None:
+    print(maintenant())
+
+
+# ─── contrat automatisation-ui v3 : prompts (I7), dépôt racine (I8), réglages affichés (I10) ─
+
+MARQUEURS = {
+    "nuits": [("tache", "nom de la tâche"), ("date", "date du passage (AAAA-MM-JJ)"),
+              ("cibles", "cibles du passage, séparées par « , »"), ("fin", "heure de fin impérative (HH:MM)")],
+    "relais": [("app", "projet délégué"), ("depot", "dépôt GitHub (Propriétaire/nom)"),
+               ("element", "id de l'élément"), ("source", "decision|pr_nuit|propose|feuille"),
+               ("phase", "principale|correction"), ("fin", "heure de fin impérative (HH:MM)")],
+}
+MARQUEUR_RE = re.compile(r"\{\{([^{}]*)\}\}")
+PROMPT_NOM_RE = re.compile(r"^[a-z0-9_][a-z0-9_-]{0,40}\.md$")
+PROMPT_MAX = 60000
+
+
+def prompt_classer(nom: str):
+    """nom de fichier du dépôt → (famille, rôle, tâche, source_relais) ; None si ce n'est pas un prompt."""
+    if not PROMPT_NOM_RE.fullmatch(nom):
+        return None
+    b = nom[:-3]
+    if b.startswith("relais-"):
+        if b == "relais-commun":
+            return ("relais", "relais-commun", None, None)
+        if b == "relais-correction":
+            return ("relais", "relais-correction", None, None)
+        return ("relais", "relais-source", None, b[len("relais-"):])
+    if b.startswith("_"):
+        r = {"_commun": "commun", "_correction": "correction", "_reprise": "reprise"}.get(b)
+        return ("nuits", r, None, None) if r else None
+    if b.endswith("-suite"):
+        return ("nuits", "suite", b[:-len("-suite")], None)
+    return ("nuits", "tache", b, None)
+
+
+def prompts_depot(depot: str) -> dict:
+    out = {}
+    try:
+        noms = os.listdir(depot)
+    except OSError:
+        return out
+    for n in noms:
+        c = prompt_classer(n)
+        if c and os.path.isfile(os.path.join(depot, n)) and not os.path.islink(os.path.join(depot, n)):
+            out[n] = c
+    return out
+
+
+def lire_texte(path: str) -> str:
+    return lire_sur(path, 1 << 20).decode("utf-8")
+
+
+def surcharge_lire(surch: str, nom: str):
+    """Texte de la surcharge A/prompts/<nom> (jamais un lien), None si absente ou illisible."""
+    if not surch:
+        return None
+    p = os.path.join(surch, nom)
+    if not os.path.lexists(p):
+        return None
+    try:
+        return lire_texte(p)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def marqueurs_presents(texte: str) -> list[str]:
+    return sorted({m for m in MARQUEUR_RE.findall(texte)})
+
+
+def prompts_doc(depot: str, surch: str) -> dict:
+    items = []
+    for nom, (fam, role, tache, src) in prompts_depot(depot).items():
+        try:
+            td = lire_texte(os.path.join(depot, nom))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        s = surcharge_lire(surch, nom)
+        modifie, par = None, None
+        if s is not None:
+            try:
+                modifie = dt.datetime.fromtimestamp(os.lstat(os.path.join(surch, nom)).st_mtime).astimezone() \
+                    .isoformat(timespec="seconds")
+            except OSError:
+                pass
+            try:
+                m = lire_json_sur(os.path.join(surch, nom + ".meta.json"), 4096)
+                b = m.get("by") if isinstance(m, dict) else None
+                par = b if isinstance(b, str) and UID_RE.fullmatch(b) else None
+            except (OSError, ValueError):
+                pass
+        texte = s if s is not None else td
+        items.append({"nom": nom, "famille": fam, "role": role, "tache": tache, "source_relais": src,
+                      "origine": "reglage" if s is not None else "depot", "texte": texte, "texte_depot": td,
+                      "marqueurs": marqueurs_presents(texte), "modifie_le": modifie, "par": par})
+    items.sort(key=lambda p: (p["famille"], p["role"], p["nom"]))
+    return {"marqueurs": {f: [{"nom": n, "sens": s} for n, s in l] for f, l in MARQUEURS.items()},
+            "prompts": items}
+
+
+def cmd_prompts(args: list[str]) -> None:
+    """prompts <dossier du dépôt> <dossier des surcharges A/prompts> → document I7 « prompts --json »."""
+    print(json.dumps(prompts_doc(args[0], args[1]), ensure_ascii=False, indent=2))
+
+
+def cmd_prompts_ecrire(args: list[str]) -> None:
+    """prompts-ecrire <fichier JSON> <dossier d'état A> <dossier du dépôt> — I7 ; <fichier> supprimé
+    dans tous les cas (s'il est dans A/)."""
+    src, etat, depot = args
+    if not dans_dossier(src, etat):
+        refus("Fichier d'entrée absent ou hors du dossier d'état.")
+    try:
+        try:
+            o = lire_json_sur(src, 1 << 20)
+        except (OSError, ValueError):
+            refus("JSON illisible.")
+        if not isinstance(o, dict):
+            refus("Objet {nom, texte} attendu.")
+        nom, texte = o.get("nom"), o.get("texte")
+        connus = prompts_depot(depot)
+        if not isinstance(nom, str) or nom not in connus:
+            refus(f"prompt inconnu : {propre(nom if isinstance(nom, str) else '?', 60)}")
+        if not isinstance(texte, str):
+            refus("texte attendu")
+        if len(texte) > PROMPT_MAX:
+            refus(f"texte trop long ({len(texte)} caractères, {PROMPT_MAX} au plus)")
+        if not texte.strip():
+            refus("texte vide")
+        if "\x00" in texte:
+            refus("texte invalide (caractère nul)")
+        admis = {n for n, _ in MARQUEURS[connus[nom][0]]}
+        for m in MARQUEUR_RE.findall(texte):
+            if m not in admis:
+                refus("marqueur inconnu : {{" + propre(m, 40) + "}}")
+        by, at = o.get("by"), o.get("at")
+        if by is not None and (not isinstance(by, str) or not UID_RE.fullmatch(by)):
+            refus("« by » : uid attendu.")
+        if at is not None and (not isinstance(at, str) or not ISO_RE.fullmatch(at)):
+            refus("« at » : date ISO 8601 attendue.")
+        surch = os.path.join(etat, "prompts")
+        try:
+            identique = texte == lire_texte(os.path.join(depot, nom))
+        except (OSError, ValueError, UnicodeDecodeError):
+            refus("Prompt du dépôt illisible.", 1)
+        if identique:
+            supprimer(os.path.join(surch, nom))
+            supprimer(os.path.join(surch, nom + ".meta.json"))
+            return
+        os.makedirs(surch, mode=0o700, exist_ok=True)
+        os.chmod(surch, 0o700)
+        ecrire_atomique(os.path.join(surch, nom), texte)
+        ecrire_atomique(os.path.join(surch, nom + ".meta.json"), json.dumps({"by": by, "at": at}) + "\n")
+    finally:
+        supprimer(src)
+
+
+def cmd_prompts_depot(args: list[str]) -> None:
+    """prompts-depot <dossier d'état A> <dossier du dépôt> <nom> — supprime la surcharge."""
+    etat, depot, nom = args
+    if nom not in prompts_depot(depot):
+        refus(f"prompt inconnu : {propre(nom, 60)}")
+    surch = os.path.join(etat, "prompts")
+    supprimer(os.path.join(surch, nom))
+    supprimer(os.path.join(surch, nom + ".meta.json"))
+
+
+def cmd_prompt_assembler(args: list[str]) -> None:
+    """prompt-assembler <dossier du dépôt> <surcharges|""> <nom>… -- k=v… → texte effectif des
+    prompts joints par « --- », marqueurs des nuits substitués (texte du dépôt comme surcharge)."""
+    i = args.index("--")
+    depot, surch, noms, kv = args[0], args[1], args[2:i], args[i + 1:]
+    vals = dict(a.split("=", 1) for a in kv if "=" in a)
+    admis = {n for n, _ in MARQUEURS["nuits"]}
+    parts = []
+    for nom in noms:
+        t = surcharge_lire(surch, nom)
+        if t is None:
+            try:
+                t = lire_texte(os.path.join(depot, nom))
+            except (OSError, ValueError, UnicodeDecodeError):
+                die(f"prompt absent : {nom}", 1)
+        parts.append(MARQUEUR_RE.sub(lambda m: vals.get(m.group(1), m.group(0)) if m.group(1) in admis
+                                     else m.group(0), t))
+    sys.stdout.write("\n\n---\n\n".join(p.rstrip("\n") for p in parts))
+
+
+def relais_conf(path: str) -> dict:
+    d: dict[str, str] = {}
+    for ligne in lire_lignes(path, 256 * 1024):
+        m = re.match(r"^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$", ligne)
+        if m and not ligne.lstrip().startswith("#"):
+            d[m.group(1)] = m.group(2)
+
+    def entier(k):
+        v = d.get(k)
+        return int(v) if v is not None and re.fullmatch(r"[0-9]{1,6}", v) else None
+    ess = d.get("RELAIS_ESSAI")
+    couts = d.get("RELAIS_PROPOSE_COUTS")
+    return {"plage": d.get("RELAIS_PLAGE"), "limite_jour": entier("RELAIS_LIMITE_JOUR"),
+            "session_min": entier("RELAIS_SESSION_MIN"), "scrutation_s": entier("RELAIS_SCRUTATION_S"),
+            "essai": None if ess is None else ess.strip().lower() in ("1", "oui", "true", "yes"),
+            "propose_jours": entier("RELAIS_PROPOSE_JOURS"),
+            "propose_couts": None if couts is None else [c.strip() for c in couts.split(",") if c.strip()],
+            "label_decide": d.get("RELAIS_LABEL_DECIDE"),
+            "sources": ["decision", "pr_nuit", "propose", "feuille"]}
+
+
+def lire_planification(etat: str):
+    p = os.path.join(etat, "planification.json")
+    if not os.path.lexists(p):
+        return None
+    try:
+        o = lire_json_sur(p, 16 * 1024)
+    except (OSError, ValueError):
+        return None
+    return o if isinstance(o, dict) else None
+
+
+def cmd_planification_ecrire(args: list[str]) -> None:
+    """planification-ecrire <A> <lancer> <rattraper> <fin> <fin_rattrapage> <durée min> <unité 0|1>."""
+    etat, lancer, ratt, fin, finr, duree, unite = args
+    os.makedirs(etat, mode=0o700, exist_ok=True)
+    ecrire_atomique(os.path.join(etat, "planification.json"), json.dumps({
+        "lancer": lancer, "rattraper": ratt, "fin": fin, "fin_rattrapage": finr,
+        "duree_manuelle_min": int(duree) if duree.isdigit() else None,
+        "unite_demande": unite == "1", "at": maintenant()}, ensure_ascii=False) + "\n")
+
+
+def cmd_racine_issue(args: list[str]) -> None:
+    """racine-issue <api> <propriétaire/dépôt> <titre> <fichier corps> — I8 : ouvre l'issue (étiquette
+    « relecture-planifiée », créée si absente) → URL ; code 1 et message sans jeton sinon."""
+    api, repo, titre, corps_f = args
+    corps = lire_sur(corps_f, 1 << 20).decode("utf-8", "replace")[:65000]
+    lab = "relecture-planifiée"
+    try:
+        code, _, _ = gh_requete(api, "GET", f"/repos/{repo}/labels/{urllib.parse.quote(lab)}", timeout=20)
+        if code == 404:
+            gh_requete(api, "POST", f"/repos/{repo}/labels",
+                       {"name": lab, "color": "c5def5", "description": "Constats d'une relecture planifiée (automatisation/)"},
+                       timeout=20)
+        code, _, b = gh_requete(api, "POST", f"/repos/{repo}/issues", {"title": titre, "body": corps, "labels": [lab]})
+        if code != 201 or not isinstance(b, dict):
+            die(f"issue du dépôt racine : HTTP {code}")
+        print(b.get("html_url", ""))
+    except (OSError, RuntimeError) as e:
+        die(f"issue impossible : {type(e).__name__}")
+
+
+def cmd_racine_corps(args: list[str]) -> None:
+    """racine-corps <resume.json> <rapport publié> <correctif|-> <secrets> <sortie> — corps I8 :
+    constats de _racine, sections « Non corrigé — proposé » et lignes Ⓟ du rapport, diff proposé
+    (≤ 60 000 car.), mention « hors de portée » ; filtre de secrets appliqué."""
+    resume, rapport, patch, sec, out = args
+    l = ["Relecture planifiée : le dépôt racine (`_racine`) n'est jamais modifié par l'automatisation. "
+         "Voici ses constats.", ""]
+    try:
+        o = json.loads(lire_sur(resume, 1 << 20).decode("utf-8"))      # lu même s'il est non conforme
+    except (OSError, ValueError):
+        o = None
+    cs = o.get("constats") if isinstance(o, dict) else None
+    constats = [c for c in (cs if isinstance(cs, list) else []) if isinstance(c, dict) and c.get("cible") == "_racine"]
+    l.append("## Constats sur le dépôt racine")
+    l.append("")
+    if constats:
+        for c in constats:
+            l.append(f"- **{c.get('gravite', '?')}** — {c.get('titre', '')} (`{c.get('fichier', '')}`)"
+                     f"{' — correctif proposé ci-dessous' if c.get('corrige') else ' — non corrigé'}")
+    else:
+        l.append("_(aucun constat dans resume.json pour `_racine`)_")
+    try:
+        r = lire_sur(rapport, 1 << 20).decode("utf-8", "replace").splitlines()
+    except (OSError, ValueError):
+        r = []
+    sect, dans = [], False
+    for x in r:
+        if x.startswith("## "):
+            dans = x.strip().lower().startswith("## non corrigé")
+            if dans:
+                sect.append(x)
+            continue
+        if dans:
+            sect.append(x)
+    if sect:
+        l += ["", *sect]
+    p_lignes = [x for x in r if "Ⓟ" in x and x not in sect]
+    if p_lignes:
+        l += ["", "## Décisions demandées (Ⓟ)", "", *p_lignes]
+    if patch != "-" and os.path.isfile(patch) and not os.path.islink(patch):
+        try:
+            d = lire_sur(patch, 50 << 20).decode("utf-8", "replace")
+        except (OSError, ValueError):
+            d = ""
+        if d.strip():
+            tronque = len(d) > 60000
+            d = d[:60000]
+            l += ["", "## Diff proposé", "", "```diff", d.rstrip("\n"), "```"]
+            if tronque:
+                l.append("_(diff tronqué à 60 000 caractères)_")
+    l += ["", "**Hors de portée de l'automatisation : à appliquer à la main.**"]
+    texte = filtrer("\n".join(l) + "\n", charger_secrets(sec))[0]
+    ecrire_atomique(out, texte)
+
+
 COMMANDES = {
     "calendrier": cmd_calendrier, "calendrier-taches": cmd_calendrier_taches, "tache-cibles": cmd_tache_cibles,
     "etat": cmd_etat, "etat-get": cmd_etat_get, "etat-liste": cmd_etat_liste,
@@ -912,7 +1607,13 @@ COMMANDES = {
     "secrets-collecter": cmd_secrets_collecter, "scrub": cmd_scrub, "contient-secret": cmd_contient_secret,
     "rapport": cmd_rapport, "env-assaini": cmd_env_assaini, "chemins": cmd_chemins, "tests-txt": cmd_tests_txt,
     "pr": cmd_pr, "pr-nuit": cmd_pr_nuit, "alerte": cmd_alerte, "gh-verifier": cmd_gh_verifier, "email": cmd_email, "smtp-verifier": cmd_smtp_verifier,
-    "uuid": cmd_uuid, "lint-timeout": cmd_lint_timeout, "fin": cmd_fin, "json-champ": cmd_json_champ, "lien-github": cmd_lien_github,
+    "uuid": cmd_uuid, "lint-timeout": cmd_lint_timeout, "fin": cmd_fin, "json-champ": cmd_json_champ, "lien-github": cmd_lien_github, "liens-github": cmd_liens_github,
+    "reglages": cmd_reglages, "journal": cmd_journal, "calendrier-ecrire": cmd_calendrier_ecrire,
+    "exclus-ecrire": cmd_exclus_ecrire, "exclu": cmd_exclu, "pause-noter": cmd_pause_noter, "pause-qui": cmd_pause_qui,
+    "demande-lire": cmd_demande_lire, "demande-resultat": cmd_demande_resultat, "maintenant": cmd_maintenant,
+    "prompts": cmd_prompts, "prompts-ecrire": cmd_prompts_ecrire, "prompts-depot": cmd_prompts_depot,
+    "prompt-assembler": cmd_prompt_assembler, "planification-ecrire": cmd_planification_ecrire,
+    "racine-issue": cmd_racine_issue, "racine-corps": cmd_racine_corps,
 }
 
 if __name__ == "__main__":

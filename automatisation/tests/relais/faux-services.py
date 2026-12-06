@@ -13,6 +13,7 @@ moteur (/moteur, conforme à I2–I5 du contrat relais v1 et à lab-mcp/API.md),
   gh-pulls.json     {"o/r": [ {number, title, body, head:{ref, sha, repo:{full_name}}, created_at, html_url} ]}
   gh-issues.json    {"o/r": [ {number, title, body, labels:[…], comments:[{user:{login}, author_association, body, created_at}]} ]}
   pr-etat.json      {"o/r#n": {state, merged, merge_commit_sha, merged_at}} (PR créées par le relais)
+  GET /gh/repos/o/r/contents/FEUILLE_DE_ROUTE.md : le fichier de main du dépôt nu (base64), 404 s'il manque
 Chaque appel est ajouté à <dossier>/appels.jsonl (méthode, chemin, corps — jamais un en-tête).
 """
 import base64
@@ -249,6 +250,15 @@ class H(http.server.BaseHTTPRequestHandler):
                 if i["number"] == int(parts[4]):
                     return self._send(200, i.get("comments", []))
             return self._send(200, [])
+        if quoi == "contents" and len(parts) == 5 and parts[4] == "FEUILLE_DE_ROUTE.md" and self.command == "GET":
+            # Fichier de la branche par défaut (main) du dépôt nu ; absent ⇒ 404 comme GitHub.
+            r = subprocess.run(["git", "--git-dir", bare(repo), "show", "main:FEUILLE_DE_ROUTE.md"], capture_output=True,
+                               env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
+            if r.returncode:
+                return self._send(404, {"message": "Not Found"})
+            return self._send(200, {"type": "file", "encoding": "base64", "name": "FEUILLE_DE_ROUTE.md", "size": len(r.stdout),
+                                    "content": base64.encodebytes(r.stdout).decode(),
+                                    "html_url": f"https://github.example/{repo}/blob/main/FEUILLE_DE_ROUTE.md"})
         if quoi == "compare":
             a, b = parts[4].split("...")
             return self._send(200, {"status": "identical" if a == b else lire("compare.json", {}).get("status", "diverged")})

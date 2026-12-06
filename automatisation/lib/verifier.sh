@@ -157,12 +157,21 @@ v_planification() {
   else
     v_info planification "pas encore planifié : bash automatisation/bin/auto.sh planifier"
   fi
+  # Demandes de lab-admin (contrat automatisation-ui v1, I3) : jamais bloquant.
+  local raison
+  if ! raison="$(sd_disponible)"; then v_info demandes "unités systemd non vérifiables : $raison"
+  elif sd_actif && [[ -f "$(sd_dir)/lab-auto-demande.service" ]]; then v_ok demandes "lab-auto-demande.path actif : les demandes de lab-admin sont traitées"
+  else v_info demandes "demandes de lab-admin non traitées (unités absentes) : bash automatisation/bin/auto.sh planifier"
+  fi
 }
 
 cmd_verifier() {
   [[ $# -eq 0 ]] || usage
   V_PRIV="$(mktemp -d "${TMPDIR:-/tmp}/lab-auto-v.XXXXXX")"; trap 'rm -rf -- "$V_PRIV"' EXIT
   echo "Relectures de nuit — vérification ($(date '+%F %T'))"
+  # Pause posée depuis lab-admin (I1) : signalée, jamais bloquante.
+  nuits_en_pause && echo "  · nuits en pause ($(py pause-qui "$AUTO_STATE"))"
+  [[ "$AUTO_CALENDRIER" == "$AUTO_STATE/calendrier.conf" ]] && echo "  · calendrier réglé depuis lab-admin (et non celui du dépôt)"
   v_jetons; v_prompts; v_cibles; v_image; v_pare_feu; v_claude; v_github
   v_environnement; v_timeouts; v_verrou; v_disque; v_smtp; v_planification
   echo

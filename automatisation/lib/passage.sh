@@ -54,7 +54,11 @@ passage_ouvrir() {  # passage_ouvrir <date> <tache> <essai 0|1>
 # claude-fini) — un passage coupé avant la relecture (jeton refusé, limite, délai) ne fait plus
 # sauter d'app (10 apps sautées du 24/11 au 05/12).
 #
-# Code : 0 = au moins une cible ; 1 = rotation vide ; 4 = toutes les cibles ont une PR ouverte.
+# Une app exclue (<AUTO_STATE>/exclus, réglé depuis lab-admin) est sautée de la même façon dans
+# une rotation (« exclue » au lieu de l'URL dans cibles-sautees) ; une liste fixe n'est pas filtrée.
+#
+# Code : 0 = au moins une cible ; 1 = rotation vide ; 4 = toutes les cibles ont une PR ouverte
+# (ou sont exclues).
 pr_nuit_ouverte() {  # pr_nuit_ouverte <cible> → 0 = PR de nuit ouverte (URL sur stdout)
   local depot url rc
   [[ -s "$AUTO_TOKEN_GITHUB" ]] || return 1
@@ -78,6 +82,11 @@ cibles_choisir() {  # cibles_choisir <spec> → liste sur stdout
     idx="$(cat "$f" 2>/dev/null)"; [[ "$idx" =~ ^[0-9]+$ ]] || idx=0
     for (( k = 0; k < ${#liste[@]} && pris < n; k++ )); do
       c="${liste[$(( (idx + k) % ${#liste[@]} ))]}"; vus=$((vus + 1))
+      # App exclue depuis lab-admin (I2) : sautée comme une app à PR ouverte.
+      if app_exclue "$c"; then
+        printf '%s\t%s\n' "$c" exclue >> "$RUN_DIR/cibles-sautees"; log "cible $c sautée : exclue des relectures"
+        sautees=$((sautees + 1)); continue
+      fi
       if url="$(pr_nuit_ouverte "$c")"; then
         printf '%s\t%s\n' "$c" "$url" >> "$RUN_DIR/cibles-sautees"; log "cible $c sautée : PR de nuit ouverte $url"
         sautees=$((sautees + 1)); continue
@@ -171,6 +180,7 @@ mission_ecrire() {  # mission_ecrire <phase>
     echo "- /sortie/rapport.md : rapport en français, Markdown, 60 000 caractères au plus (corps de la PR et de l'email)."
     echo "- /sortie/resume.json : conforme au schéma $( [[ -f "$RUN_DIR/entree/schema-resume.json" ]] && echo '/entree/schema-resume.json' || echo 'automatisation/schema-resume.json')."
     echo "- Les fichiers de /work/<cible> : modifiés en place. Ne commite pas, ne pousse pas : l'hôte calcule le correctif."
+    echo "- Cible \`_racine\` (/work/dev) : jamais de PR. Ton correctif et tes constats y sont publiés dans une issue du dépôt racine, à appliquer à la main."
     echo
     echo "## Chemins refusés"
     echo
@@ -226,7 +236,12 @@ claude_session() {
   esac
   CLAUDE_STATUT=echec; CLAUDE_DETAIL=""
   [[ -f "$AUTO_DIR_PROMPTS/_commun.md" && -f "$pf" ]] || { CLAUDE_DETAIL="prompt absent : $(basename "$pf")"; return 1; }
-  prompt="$(cat "$AUTO_DIR_PROMPTS/_commun.md")"$'\n\n---\n\n'"$(cat "$pf")"
+  # Texte effectif (surcharge réglée depuis lab-admin, sinon dépôt), marqueurs {{tache}} {{date}}
+  # {{cibles}} {{fin}} substitués (contrat automatisation-ui v3, I7).
+  prompt="$(py prompt-assembler "$AUTO_DIR_PROMPTS" "$AUTO_PROMPTS_SURCHARGES" _commun.md "$(basename "$pf")" -- \
+              tache="$TACHE" date="$DATE" cibles="$(cibles_noms | paste -sd, - | sed 's/,/, /g')" \
+              fin="$(date -d "@$FIN_EPOCH" '+%H:%M')")" \
+    || { CLAUDE_DETAIL="prompt illisible : $(basename "$pf")"; return 1; }
   (( ${#prompt} < 120000 )) || { CLAUDE_DETAIL="prompt trop long"; return 1; }
   [[ -s "$AUTO_TOKEN_CLAUDE" ]] || { CLAUDE_DETAIL="jeton Claude absent ($AUTO_TOKEN_CLAUDE)"; return 1; }
   secs="$(reste)"
@@ -447,6 +462,14 @@ auteur() {
 
 cible_publier() {  # cible_publier <cible>
   local c="$1" p="$TRAVAIL/propre/$1" depot base br titre corps url draft=0 td="$RUN_DIR/tests/$1"
+  # I8 (contrat automatisation-ui v3) : le dépôt racine ne reçoit jamais de branche ni de PR ;
+  # son correctif part dans l'issue ouverte en fin de passage (racine_issue).
+  if [[ "$c" == _racine ]]; then
+    log "cible _racine : rapport et issue seulement (jamais de PR sur le dépôt racine)"
+    echo "$c" >> "$RUN_DIR/cibles-closes"
+    printf '%s\trapport et issue seulement (dépôt racine)\n' "$c" >> "$RUN_DIR/sans-pr"
+    return 0
+  fi
   depot="$(cible_champ "$c" 2)"; base="$(cible_champ "$c" 4)"
   br="auto/$DATE-$TACHE"
   titre="$(py resume "$RUN_DIR/sortie/resume.json" titre_pr 2>/dev/null)"
@@ -534,6 +557,31 @@ apres_claude() {
     esac
   done
 }
+# I8 : en fin de passage (fini ou refuse), une issue sur le dépôt racine pour la cible _racine :
+# constats, propositions, diff proposé. Une fois par passage (témoin racine-issue). Jamais bloquant.
+racine_issue() {
+  local depot corps titre url patch="-"
+  [[ "${ESSAI:-0}" == 1 || -z "${RUN_DIR:-}" || ! -s "$RUN_DIR/cibles" ]] && return 0
+  cut -f1 "$RUN_DIR/cibles" | grep -qx _racine || return 0
+  temoin racine-issue && return 0
+  depot="$(cible_champ _racine 2)"
+  [[ "$depot" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { DETAIL_FINAL="${DETAIL_FINAL:+$DETAIL_FINAL ; }issue du dépôt racine non ouverte (dépôt inconnu)"; return 0; }
+  [[ -s "$AUTO_TOKEN_GITHUB" ]] || { DETAIL_FINAL="${DETAIL_FINAL:+$DETAIL_FINAL ; }issue du dépôt racine non ouverte (pas de jeton GitHub)"; return 0; }
+  [[ -s "$TRAVAIL/patch/_racine/correctif.patch" && ! -L "$TRAVAIL/patch/_racine/correctif.patch" ]] && patch="$TRAVAIL/patch/_racine/correctif.patch"
+  corps="$RUN_DIR/issue-racine.md"
+  py racine-corps "$RUN_DIR/sortie/resume.json" "$RUN_DIR/rapport-publie.md" "$patch" "$AUTO_SECRETS" "$corps" 2>/dev/null \
+    || { DETAIL_FINAL="${DETAIL_FINAL:+$DETAIL_FINAL ; }issue du dépôt racine non ouverte (corps illisible)"; return 0; }
+  titre="Relecture planifiée $DATE — $TACHE : constats sur le dépôt racine"
+  if url="$(AUTO_GH_TOKEN="$(< "$AUTO_TOKEN_GITHUB")" py racine-issue "$AUTO_GITHUB_API" "$depot" "$titre" "$corps" 2> "$AUTO_PRIV/racine.err")" && [[ -n "$url" ]]; then
+    log "cible _racine : issue $url"
+    etat "issues+=$url"; touch "$RUN_DIR/racine-issue"
+  else
+    journal_fichier "$AUTO_PRIV/racine.err"; log "⚠ issue du dépôt racine non ouverte"
+    DETAIL_FINAL="${DETAIL_FINAL:+$DETAIL_FINAL ; }issue du dépôt racine non ouverte"
+  fi
+  return 0
+}
+
 rapport_seul() {
   log "cible $1 : encore rouge après correction — rapport seul, pas de PR"
   echo "$1" >> "$RUN_DIR/cibles-closes"; printf '%s\ttests rouges après correction\n' "$1" >> "$RUN_DIR/sans-pr"
