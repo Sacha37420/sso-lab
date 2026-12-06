@@ -420,8 +420,29 @@ def github(methode: str, chemin: str, corps=None) -> tuple[int, object]:
 def gh_login() -> str:
     if not _GH["login"]:
         st, obj = github("GET", "/user")
-        _GH["login"] = (obj or {}).get("login", "") if st == 200 and isinstance(obj, dict) else ""
+        if st == 200 and isinstance(obj, dict):
+            _GH["login"] = obj.get("login", "") or ""
+            _GH["id"] = obj.get("id")
+        else:
+            _GH["login"] = ""
     return _GH["login"]
+
+
+GIT_IDENTITE = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+                "PYTHONPYCACHEPREFIX")
+
+
+def git_identite() -> dict:
+    """Identité git de l'agent (« git config » lui est interdit, et l'espace n'en a pas) : le compte
+    machine relié, adresse noreply de GitHub. Transmise par l'environnement de `docker exec`, jamais
+    en argument (même règle que le jeton)."""
+    login = gh_login() or reglage("RELAIS_UID", "relais")
+    gid = _GH.get("id")
+    email = f"{gid}+{login}@users.noreply.github.com" if gid else f"{login}@users.noreply.github.com"
+    return {"GIT_AUTHOR_NAME": login, "GIT_AUTHOR_EMAIL": email,
+            "GIT_COMMITTER_NAME": login, "GIT_COMMITTER_EMAIL": email,
+            # py_compile sans __pycache__ dans le clone (et sans préfixe de variable, refusé par la liste).
+            "PYTHONPYCACHEPREFIX": "/tmp/pycache"}
 
 
 def repo_de(url: str | None) -> str | None:
@@ -1142,7 +1163,7 @@ def lancer_session(el: dict, ctx: dict, phase: str, sid: str, reprise: bool, pro
     secret_ajouter(jeton)
     duree = reglage_int("RELAIS_SESSION_MIN", 45) * 60
     argv = ["timeout", "--signal=TERM", "--kill-after=15", str(duree + 30),
-            "docker", "exec", "-u", "coder", "-w", f"/work/{app}", "-e", "CLAUDE_CODE_OAUTH_TOKEN", f"ws-{uid}",
+            "docker", "exec", "-u", "coder", "-w", f"/work/{app}", "-e", "CLAUDE_CODE_OAUTH_TOKEN", *[x for k in GIT_IDENTITE for x in ("-e", k)], f"ws-{uid}",
             "claude", "-p", prompt, "--output-format", "json", "--max-turns", str(reglage_int("RELAIS_MAX_TURNS", 80))]
     argv += ["--resume", sid] if reprise else ["--session-id", sid]
     if reglage("RELAIS_MODEL"):
@@ -1153,7 +1174,7 @@ def lancer_session(el: dict, ctx: dict, phase: str, sid: str, reprise: bool, pro
     with os.fdopen(os.open(os.path.join(d, f"prompt-{phase}.txt"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         f.write(prompt)
     log(f"  ▶ session {phase} ({sid[:8]}, {duree // 60} min au plus)")
-    rc = surveille(argv, duree, sortie, env=env_propre({"CLAUDE_CODE_OAUTH_TOKEN": jeton}),
+    rc = surveille(argv, duree, sortie, env=env_propre({"CLAUDE_CODE_OAUTH_TOKEN": jeton, **git_identite()}),
                    chaque=ctx["activite"], a_tuer=lambda: tuer_claude_conteneur(uid, sid))
     texte = filtre(lire_texte(sortie, 32 << 20))
     open(sortie, "w", encoding="utf-8").write(texte)

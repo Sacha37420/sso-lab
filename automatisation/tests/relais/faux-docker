@@ -60,7 +60,7 @@ def session(uid, app, cmd, env_tok):
     sid = cmd[cmd.index("--session-id") + 1] if "--session-id" in cmd else cmd[cmd.index("--resume") + 1]
     reprise = "--resume" in cmd
     scen = open(os.path.join(D, "scenario")).read().strip()
-    trace("claude-appels.jsonl", {"argv_docker": argv[:argv.index("claude")], "claude": reste, "jeton": env_tok,
+    trace("claude-appels.jsonl", {"argv_docker": argv[:argv.index("claude")], "claude": reste, "jeton": env_tok, "git_email": os.environ.get("GIT_AUTHOR_EMAIL", ""),
                                   "scenario": scen, "reprise": reprise, "prompt_debut": prompt[:200],
                                   "prompt_donnees": "\n<<<DONNEES\n" in prompt, "prompt_tests": "\n<<<TESTS\n" in prompt})
     clone = os.path.join(W, uid, app)
