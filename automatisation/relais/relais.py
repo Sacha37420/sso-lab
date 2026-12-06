@@ -526,6 +526,9 @@ class Etat:
         self.file: list[dict] = lire_json(os.path.join(INTERNE, "file.json"), [])
         self.faits: dict = lire_json(os.path.join(INTERNE, "faits.json"), {})
         self.suivis: list[dict] = lire_json(os.path.join(INTERNE, "suivis.json"), [])
+        # PR fusionnées d'un projet sans déploiement automatique : attendent le bouton « Déployer »
+        # (ne bloquent pas l'app, contrairement à `suivis`).
+        self.a_deployer: list[dict] = lire_json(os.path.join(INTERNE, "a-deployer.json"), [])
         c = lire_json(os.path.join(INTERNE, "compteur.json"), {})
         self.jour = c.get("jour", "")
         self.n_jour = int(c.get("n", 0))
@@ -552,6 +555,7 @@ class Etat:
         ecrire_json(os.path.join(INTERNE, "file.json"), self.file)
         ecrire_json(os.path.join(INTERNE, "faits.json"), self.faits)
         ecrire_json(os.path.join(INTERNE, "suivis.json"), self.suivis)
+        ecrire_json(os.path.join(INTERNE, "a-deployer.json"), self.a_deployer)
 
     def echec(self, el: dict, etape: str, raison: str) -> None:
         self.dernier_echec = {"id": el["id"], "app": el["app"], "titre": el["titre"], "etape": etape,
@@ -570,7 +574,21 @@ class Etat:
                 "campagne": campagne_pub(self.campagne),
                 "file": [{k: e[k] for k in ("id", "source", "app", "titre", "depuis")} for e in self.file][:100],
                 "en_cours": en_cours, "dernier_echec": self.dernier_echec,
+                "prs": self.prs(),
                 "faits_aujourdhui": self.compteur(), "limite_jour": reglage_int("RELAIS_LIMITE_JOUR", 6)}
+
+    def prs(self) -> list[dict]:
+        """PR du relais pas encore en service (I6, clé `prs`) : toutes ont passé les tests avant d'être
+        ouvertes. `etat` : a_fusionner | suivi_deploiement (fusionnée, déploiement automatique) | a_deployer."""
+        out = []
+        for s in self.suivis:
+            out.append({"app": s["app"], "titre": s["titre"], "numero": s["pr"], "pr_url": s["pr_url"],
+                        "ouverte_le": s["opened_at"], "fusionnee_le": s.get("merged_at"),
+                        "etat": "suivi_deploiement" if s.get("merged_at") else "a_fusionner"})
+        for s in self.a_deployer:
+            out.append({"app": s["app"], "titre": s["titre"], "numero": s["pr"], "pr_url": s["pr_url"],
+                        "ouverte_le": s["opened_at"], "fusionnee_le": s.get("merged_at"), "etat": "a_deployer"})
+        return out[:100]
 
     def publier(self, force: bool = False) -> None:
         o = self.objet()
@@ -1646,6 +1664,8 @@ def suivre() -> None:
         if garder:
             restants.append(s)
     ETAT.suivis = restants
+    if not suspendu():
+        suivre_a_deployer()
     ETAT.sauver()
 
 
@@ -1671,17 +1691,12 @@ def suivre_un(s: dict, delai: int) -> bool:
         return True
     if not (p.get("auto_deploy") or {}).get("enabled"):
         commenter(s["repo"], s["pr"], "Fusionnée. Le déploiement automatique de ce projet est désactivé : "
-                  "le relais ne suit pas la mise en service (bouton « Déployer » de lab-admin).")
+                  "elle reste listée « à déployer » dans lab-admin jusqu'au bouton « Déployer ».")
+        ETAT.a_deployer.append(dict(s))
         return False
     dep = p.get("deployed") or {}
     dsha = str(dep.get("sha") or "")
-    inclus = False
-    if s.get("merge_sha") and SHA_RE.match(dsha):
-        if dsha == s["merge_sha"]:
-            inclus = True
-        else:
-            st, cmp_ = github("GET", f"/repos/{s['repo']}/compare/{s['merge_sha']}...{dsha}")
-            inclus = st == 200 and isinstance(cmp_, dict) and cmp_.get("status") in ("identical", "ahead")
+    inclus = fusion_en_service(s, dsha)
     if inclus:
         tests = dep.get("tests") or {}
         cloi = ((p.get("tests") or {}).get("cloisonnement") or {}).get("verdict")
@@ -1696,6 +1711,45 @@ def suivre_un(s: dict, delai: int) -> bool:
         echec_deploiement(s, f"pas en service {delai // 60} min après la fusion (version en service : `{dsha[:12] or 'aucune'}`)")
         return False
     return True
+
+
+def fusion_en_service(s: dict, dsha: str) -> bool:
+    """Le commit de fusion de la PR est-il contenu dans la version en service ?"""
+    if not (s.get("merge_sha") and SHA_RE.match(dsha)):
+        return False
+    if dsha == s["merge_sha"]:
+        return True
+    st, cmp_ = github("GET", f"/repos/{s['repo']}/compare/{s['merge_sha']}...{dsha}")
+    return st == 200 and isinstance(cmp_, dict) and cmp_.get("status") in ("identical", "ahead")
+
+
+A_DEPLOYER_MAX_J = 30
+
+
+def suivre_a_deployer() -> None:
+    """PR fusionnées sans déploiement automatique : retirées de la liste dès que la version en service
+    les contient (déployées à la main), si l'app n'est plus déléguée, ou après 30 jours."""
+    restants = []
+    for s in ETAT.a_deployer:
+        garder = True
+        try:
+            if time.time() - parse_z(s.get("merged_at") or s["opened_at"]) > A_DEPLOYER_MAX_J * 86400:
+                log(f"liste « à déployer » : {s['pr_url']} retirée après {A_DEPLOYER_MAX_J} jours")
+                garder = False
+            else:
+                st, p = moteur("GET", f"/projects/{s['app']}")
+                if st == 404:
+                    garder = False
+                elif st == 200 and isinstance(p, dict):
+                    dsha = str((p.get("deployed") or {}).get("sha") or "")
+                    if fusion_en_service(s, dsha):
+                        log(f"déployée à la main : {s['pr_url']} en service (`{dsha[:12]}`)")
+                        garder = False
+        except Requeue as e:
+            log(f"⚠ suivi « à déployer » de {s['pr_url']} : {e}")
+        if garder:
+            restants.append(s)
+    ETAT.a_deployer = restants
 
 
 def echec_deploiement(s: dict, raison: str) -> None:

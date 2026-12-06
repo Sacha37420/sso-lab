@@ -208,6 +208,11 @@ déploie rien ; il suit le déploiement fait par le moteur et ouvre un ticket s'
 Contrat : `chantiers/relais/CONTRAT.md` (non versionné).
 
 - État : `bash automatisation/relais/relais.sh etat` (I6 : `.lab-state/relais/etat.json`).
+- PR pas encore en service : clé `prs` de `etat.json` (`a_fusionner`, `suivi_deploiement`,
+  `a_deployer`), affichée en badges « PR IA » dans la liste des projets de lab-admin
+  (superutilisateur). Une PR n'est ouverte qu'après des tests verts. Fusionnée sur un projet sans
+  déploiement automatique, elle passe dans `orchestre/a-deployer.json` (sans bloquer l'app) et en
+  sort quand la version en service la contient, si l'app n'est plus déléguée, ou après 30 jours.
 - Suspendre : créer `.lab-state/relais/suspendu` (lab-admin le fait) — session tuée en < 10 s.
 - Bilan : `bash automatisation/relais/relais.sh verifier`.
 - Réglages : `automatisation/relais/relais.conf` (plage, sessions/jour, durées…).

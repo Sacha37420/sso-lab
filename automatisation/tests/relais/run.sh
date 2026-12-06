@@ -226,6 +226,32 @@ check "commentaire d'échec sur la PR" grep -q "Rien n'a été redéployé" "$SV
 check "aucun deploy demandé" bash -c '! grep -q "/deploy" "$1"' _ "$SVC/appels.jsonl"
 check "dernier_echec à l'étape suivi" test "$(etat "d['dernier_echec']['etape']")" = suivi
 
+section "PR du relais pas encore en service : clé prs de etat.json (à fusionner, puis à déployer à la main)"
+reinit
+PA_MAN='{"name":"zzrelaisa","owner":"sacha","kind":"application","access":"delegate","repo_url":"https://github.com/Sacha37420/zzrelaisa.git","auto_deploy":{"enabled":false},"deployed":{"sha":"'"$MAIN_A"'","tests":{"backend":"ok"}},"tests":{"cloisonnement":{"verdict":"ok"}}}'
+projets "[$PA_MAN,$PB]"
+rapport 2026-12-04-securite zzrelaisa "- **Filtre M** : 400. Coût S." "- **Filtre N** : 400 aussi. Coût S."
+une_fois
+PRM="$(J "$SVC/pr-crees.json" "d['Sacha37420/zzrelaisa'][-1]['number']")"
+check "prs : la PR testée est listée « a_fusionner » avec son app, son numéro et son lien" test "$(etat "(d['prs'][0]['app'], d['prs'][0]['numero'], d['prs'][0]['etat'], d['prs'][0]['pr_url'].endswith('/'+str(d['prs'][0]['numero'])))")" = "('zzrelaisa', $PRM, 'a_fusionner', True)"
+python3 - "$SVC" "$PRM" <<'EOF2'
+import json, sys
+d, n = sys.argv[1:]
+e = json.load(open(f"{d}/pr-etat.json")); e[f"Sacha37420/zzrelaisa#{n}"] = {"state": "closed", "merged": True, "merge_commit_sha": "f" * 40, "merged_at": "2026-12-05T10:00:00Z"}
+json.dump(e, open(f"{d}/pr-etat.json", "w"))
+EOF2
+N0="$(lignes "$SVC/claude-appels.jsonl")"
+RELAIS_SUIVI_DELAI_MIN=0 une_fois
+check "fusionnée, déploiement automatique coupé : listée « a_deployer » avec sa date de fusion" test "$(etat "[(p['numero'], p['etat'], p['fusionnee_le']) for p in d['prs'] if p['etat'] != 'a_fusionner']")" = "[($PRM, 'a_deployer', '2026-12-05T10:00:00Z')]"
+check "commentaire « à déployer » sur la PR, aucun ticket, aucun deploy" bash -c 'grep -q "listée « à déployer »" "$1" && ! grep -q "/deploy" "$2"' _ "$SVC/commentaires.jsonl" "$SVC/appels.jsonl"
+check "une PR « à déployer » ne bloque pas l'app : le second élément est lancé" test "$(lignes "$SVC/claude-appels.jsonl")" -gt "$N0"
+check "a-deployer.json dans le dossier interne, 0600" bash -c '[[ $(stat -c %a "$1") == 600 ]]' _ "$ST/relais/orchestre/a-deployer.json"
+projets "[${PA_MAN/$MAIN_A/ffffffffffffffffffffffffffffffffffffffff},$PB]"
+une_fois
+check "déployée à la main (version en service = fusion) : retirée de prs" test "$(etat "[p['numero'] for p in d['prs'] if p['etat'] == 'a_deployer']")" = "[]"
+check "journal : « déployée à la main »" grep -q "déployée à la main" "$ST/relais/orchestre/journal.txt"
+projets "[$PA,$PB]"
+
 # ─────────────────────────────────────────────────────────────────────────────
 section "test rouge puis correction"
 reinit; echo rouge > "$SVC/scenario"
