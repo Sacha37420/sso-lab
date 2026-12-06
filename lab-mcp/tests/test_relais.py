@@ -51,6 +51,9 @@ WORK = os.path.join(ROOT, "work")
 SUSPEND = os.path.join(STATE, "relais", "suspendu")
 ETAT = os.path.join(STATE, "relais", "etat.json")
 DELEG = os.path.join(ROOT, ".delegations")
+CAMP = os.path.join(STATE, "relais", "campagne")
+DEMANDE = os.path.join(CAMP, "demande.json")
+ARRET = os.path.join(CAMP, "arret.json")
 
 DOUBLE = r'''#!/usr/bin/env bash
 # double de test : note ses arguments, rend une sortie minimale de la forme du vrai
@@ -295,6 +298,7 @@ class Base(unittest.TestCase):
             with contextlib.suppress(OSError):
                 os.unlink(path)
         shutil.rmtree(os.path.join(STATE, "preview"), ignore_errors=True)
+        shutil.rmtree(CAMP, ignore_errors=True)
         shutil.rmtree(WORK, ignore_errors=True)
         ENGINE.ws._ws.clear()
         LAUNCHED.clear()
@@ -407,7 +411,8 @@ class T2_Delegations(Base):
     def test_3_superutilisateur_seulement(self):
         routes = [("GET", "/delegations"), ("PUT", "/delegations/zzdel/relais"),
                   ("DELETE", "/delegations/zzdel/relais"), ("GET", "/relais"), ("POST", "/relais/stop"),
-                  ("POST", "/relais/resume"), ("POST", "/relais/observe")]
+                  ("POST", "/relais/resume"), ("POST", "/relais/observe"),
+                  ("POST", "/relais/campaign"), ("POST", "/relais/campaign/stop")]
         for method, path in routes:
             for who, token in (("devtest", tok("devtest")), ("relais", tok("relais", "lab-relais")),
                                ("relais(lab-admin)", tok("relais")), ("devhuman", tok("devhuman"))):
@@ -773,7 +778,7 @@ class T7_EtatEtObservation(Base):
     def test_1_etat(self):
         self.assertEqual(web("GET", "/relais", "zzroot"), (200, {
             "suspended": None, "workspace": {"uid": "relais", "open": False, "app": None},
-            "orchestrator": None, "state_age_s": None}))
+            "orchestrator": None, "state_age_s": None, "campaign_request": None}))
         os.makedirs(os.path.dirname(ETAT), exist_ok=True)
         etat = {"version": 1, "updated_at": "2026-12-05T22:00:00Z", "mode": "actif", "raison_mode": "",
                 "file": [], "en_cours": None, "dernier_echec": None, "faits_aujourdhui": 0, "limite_jour": 6,
@@ -830,6 +835,271 @@ class T8_Activite(Base):
         os.utime(path, (future, future))
         self.assertEqual(ENGINE.ws._agent_activity(ws), 0, "un signe dans le futur est ignoré")
         self.assertLess(on_loop(ENGINE.ws._activity(ws)), time.time() - 3000)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+def spec(**over):
+    base = {"spec_id": "42", "fingerprint": "sha256:" + "a" * 64, "title": "Carto Lab",
+            "cahier_des_charges_md": "# Cahier\n", "lots_md": "## Lot 2 — à faire\n"}
+    base.update(over)
+    return base
+
+
+def raw_post(path, uid, content):
+    r = httpx.post(BASE + "/mcp/api" + path, content=content, timeout=60,
+                   headers={"Authorization": f"Bearer {tok(uid)}", "Content-Type": "application/json"})
+    return r.status_code, r.json()
+
+
+def write_etat(campagne):
+    os.makedirs(os.path.dirname(ETAT), exist_ok=True)
+    with open(ETAT, "w") as fh:
+        json.dump({"version": 1, "mode": "campagne", "campagne": campagne}, fh)
+
+
+def campagne(terminal=False, statut="travail", app="zzdel"):
+    return {"id": f"campagne-{app}-202612061800", "app": app, "budget": 15, "sessions": 2, "statut": statut,
+            "terminal": terminal, "spec": False, "arret_demande": None, "taches": [], "absorbees": []}
+
+
+ERR = {
+    "app": (400, {"error": "invalid", "detail": "Nom d'app invalide.", "field": "app"}),
+    "budget": (400, {"error": "invalid", "detail": "budget : un entier de 1 à 40.", "field": "budget"}),
+    "spec": (400, {"error": "invalid", "detail": "Spécification invalide ou trop grande (512 Kio au plus).",
+                   "field": "spec"}),
+    "404": (404, {"error": "not_found", "detail": "Projet inconnu ou non délégué au relais."}),
+    "suspended": (409, {"error": "conflict", "detail": "Le relais est suspendu.", "field": "suspended"}),
+    "busy": (409, {"error": "conflict", "detail": "Une campagne est déjà demandée ou en cours.", "field": "campaign"}),
+    "mode": (400, {"error": "invalid", "detail": "mode : annuler ou terminer.", "field": "mode"}),
+    "none": (409, {"error": "conflict", "detail": "Aucune campagne en cours.", "field": "campaign"}),
+}
+
+
+class T9_Campagne(Base):
+    """relais-campagne v1 — I1 (POST /relais/campaign, POST /relais/campaign/stop, campaign_request) et I3."""
+
+    def demande(self):
+        with open(DEMANDE) as fh:
+            return json.load(fh)
+
+    def assert_file(self, path):
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600, path)
+        self.assertEqual(os.stat(CAMP).st_mode & 0o777, 0o700)
+        self.assertEqual([n for n in os.listdir(CAMP) if n.endswith(".tmp")], [], "aucun fichier temporaire laissé")
+
+    def test_01_succes_sans_spec_budget_par_defaut(self):
+        delegate()
+        status, body = web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel"})
+        self.assertEqual(status, 202, body)
+        self.assertEqual(list(body), ["app", "budget", "requested_at", "spec"])
+        self.assertEqual((body["app"], body["budget"], body["spec"]), ("zzdel", 15, False))
+        self.assertRegex(body["requested_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(self.demande(), {"v": 1, "app": "zzdel", "budget": 15, "by": "zzroot",
+                                          "at": body["requested_at"], "spec": None})
+        self.assert_file(DEMANDE)
+        self.assertFalse(os.path.exists(ARRET))
+        self.assertEqual(LAUNCHED, [], "ni espace…")
+        self.assertEqual(HUB_CALLS, [], "…ni GitHub")
+        _, state = web("GET", "/relais", "zzroot")
+        self.assertEqual(state["campaign_request"], {"app": "zzdel", "budget": 15, "by": "zzroot",
+                                                     "at": body["requested_at"], "spec": False})
+        self.assertTrue([a for a in audits("relais_campaign") if a["result"] == "ok" and a["app"] == "zzdel"])
+
+    def test_02_succes_avec_spec(self):
+        delegate()
+        sp = spec(cahier_des_charges_md="é" * 200_000, lots_md="x" * (512 * 1024 - 400_000))   # 512 Kio pile
+        status, body = web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel", "budget": 40, "spec": sp})
+        self.assertEqual((status, body["budget"], body["spec"]), (202, 40, True), body)
+        self.assertEqual(self.demande()["spec"], sp)
+        self.assert_file(DEMANDE)
+        _, state = web("GET", "/relais", "zzroot")
+        self.assertEqual(state["campaign_request"]["spec"], True)
+        dumped = json.dumps(state, ensure_ascii=False)
+        self.assertNotIn("éééé", dumped, "campaign_request ne rend jamais les textes")
+        self.assertNotIn("sha256:", dumped)
+        self.assertEqual(sorted(state["campaign_request"]), ["app", "at", "budget", "by", "spec"])
+
+    def test_03_corps_echappe_jusqu_a_3_mio(self):
+        """512 Kio d'octets de contrôle, échappés « \\u0001 » : ≈ 3 Mio de corps, accepté."""
+        delegate()
+        sp = spec(cahier_des_charges_md="\x01" * (512 * 1024 - 10), lots_md="")
+        status, body = raw_post("/relais/campaign", "zzroot", json.dumps({"app": "zzdel", "spec": sp}))
+        self.assertEqual(status, 202, body)
+
+    def test_04_non_superutilisateur(self):
+        delegate()
+        for who, token in (("devtest", tok("devtest")), ("relais", tok("relais", "lab-relais")),
+                           ("devhuman", tok("devhuman"))):
+            with self.subTest(who):
+                self.assertEqual(web("POST", "/relais/campaign", token=token, body={"app": "zzdel"}),
+                                 (403, SUPER_ONLY))
+                self.assertEqual(web("POST", "/relais/campaign/stop", token=token, body={"mode": "annuler"}),
+                                 (403, SUPER_ONLY))
+        self.assertEqual(web("POST", "/relais/campaign", token=ws_token("zzroot", "zzdel"), body={"app": "zzdel"})[0],
+                         403, "jeton d'espace, même du superutilisateur")
+        self.assertFalse(os.path.exists(CAMP))
+        for op in ("relais_campaign", "relais_campaign_stop"):
+            self.assertTrue([a for a in audits(op) if a["result"] == "refused" and a["user"] != "zzroot"], op)
+        _, tools = mcp(None)
+        self.assertFalse([t for t in tools if "campa" in t or "relais" in t], "aucun outil MCP")
+
+    def test_05_app_mal_formee(self):
+        delegate()
+        for app in (None, "", "Zzdel", "../x", 3, ["zzdel"], "a" * 80):
+            with self.subTest(app=app):
+                b = {} if app is None else {"app": app}
+                self.assertEqual(web("POST", "/relais/campaign", "zzroot", body=b), ERR["app"])
+        self.assertFalse(os.path.exists(CAMP))
+
+    def test_06_budget(self):
+        delegate()
+        for budget in (0, 41, -1, None, True, False, 1.0, 15.5, "15", [15]):
+            with self.subTest(budget=budget):
+                self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel", "budget": budget}),
+                                 ERR["budget"])
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "x" * 80, "budget": 0}), ERR["app"],
+                         "app contrôlée avant budget")
+        self.assertFalse(os.path.exists(CAMP))
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel", "budget": 1})[0], 202)
+
+    def test_07_spec(self):
+        delegate()
+        bad = [3, "texte", [], {}, {k: v for k, v in spec().items() if k != "lots_md"}, spec(extra="x"),
+               spec(spec_id=42), spec(title=None), spec(spec_id="1" * 65), spec(fingerprint="f" * 129),
+               spec(title="t" * 201), spec(cahier_des_charges_md="é" * 200_000, lots_md="x" * (512 * 1024 - 399_999))]
+        for i, sp in enumerate(bad):
+            with self.subTest(i=i):
+                self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel", "spec": sp}),
+                                 ERR["spec"])
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel", "budget": 0, "spec": 3}),
+                         ERR["budget"], "budget contrôlé avant spec")
+        # demi-paire de substitution isolée : pas de l'UTF-8
+        content = '{"app": "zzdel", "spec": {"spec_id": "1", "fingerprint": "f", "title": "t", ' \
+                  '"cahier_des_charges_md": "\\ud800", "lots_md": ""}}'
+        self.assertEqual(raw_post("/relais/campaign", "zzroot", content), ERR["spec"])
+        self.assertFalse(os.path.exists(CAMP))
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot",
+                             body={"app": "zzdel", "spec": spec(spec_id="1" * 64, title="t" * 200)})[0], 202)
+
+    def test_08_corps(self):
+        """Corps illisible, non objet ou trop gros : 400, audité, rien d'écrit."""
+        delegate()
+        before = len(audits("relais_campaign"))
+        self.assertEqual(raw_post("/relais/campaign", "zzroot", "pas du json")[1]["error"], "invalid")
+        self.assertEqual(raw_post("/relais/campaign", "zzroot", "[1]")[1]["error"], "invalid")
+        status, body = raw_post("/relais/campaign", "zzroot", b"{" + b" " * (4 * 1024 * 1024) + b"}")
+        self.assertEqual((status, body["detail"]), (400, "Corps de requête trop volumineux."))
+        self.assertEqual(raw_post("/relais/campaign/stop", "zzroot", "pas du json")[0], 400)
+        self.assertEqual(len(audits("relais_campaign")), before + 3)
+        self.assertFalse(os.path.exists(CAMP))
+
+    def test_09_app_inconnue_ou_non_deleguee(self):
+        delegate("zzother", "devhuman")                      # déléguée, mais pas au relais
+        with open(DELEG, "a") as fh:
+            fh.write("zzcadre:relais\nzzmine:zzroot\n")      # lignes à la main hors des règles du délégué
+        for app in ("zzinconnu", "zzdel", "zzother", "zzcadre", "zzmine"):
+            with self.subTest(app=app):
+                self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": app}), ERR["404"])
+        delegate()
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzinconnu", "budget": 0}),
+                         ERR["budget"], "budget contrôlé avant l'app")
+        self.assertFalse(os.path.exists(CAMP))
+
+    def test_10_premier_uid_de_lab_relais_uids(self):
+        delegate("zzdel", "devhuman")
+        old = ENGINE.cfg
+        ENGINE.cfg = dataclasses.replace(old, relais_uids=("devhuman", "relais"))
+        try:
+            self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel"})[0], 202)
+            os.unlink(DEMANDE)
+            ENGINE.cfg = dataclasses.replace(old, relais_uids=("relais", "devhuman"))
+            self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel"}), ERR["404"])
+        finally:
+            ENGINE.cfg = old
+
+    def test_11_suspendu(self):
+        delegate()
+        web("POST", "/relais/stop", "zzroot")
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel"}), ERR["suspended"])
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzinconnu"}), ERR["404"],
+                         "404 avant 409")
+        self.assertFalse(os.path.exists(CAMP))
+
+    def test_12_demande_presente(self):
+        delegate()
+        delegate("zzdel2")
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel"})[0], 202)
+        first = self.demande()
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel2"}), ERR["busy"])
+        self.assertEqual(self.demande(), first, "la première demande n'est pas écrasée")
+        with open(DEMANDE, "w") as fh:
+            fh.write("illisible")                             # présente, même illisible : occupée
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel2"}), ERR["busy"])
+        self.assertIsNone(web("GET", "/relais", "zzroot")[1]["campaign_request"], "illisible ⇒ null")
+
+    def test_13_campagne_dans_etat(self):
+        delegate()
+        write_etat(campagne(terminal=False))
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel"}), ERR["busy"])
+        self.assertFalse(os.path.exists(DEMANDE))
+        for camp in (campagne(terminal=True, statut="finie"), None, campagne(terminal="false"), "x"):
+            with self.subTest(camp=str(camp)[:30]):
+                write_etat(camp)
+                self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel"})[0], 202)
+                os.unlink(DEMANDE)
+        with open(ETAT, "w") as fh:
+            json.dump({"version": 1, "mode": "actif"}, fh)    # sans clé « campagne »
+        self.assertEqual(web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel"})[0], 202)
+
+    def test_14_stop_retire_une_simple_demande(self):
+        delegate()
+        for mode in ("annuler", "terminer"):
+            with self.subTest(mode=mode):
+                web("POST", "/relais/campaign", "zzroot", body={"app": "zzdel"})
+                status, body = web("POST", "/relais/campaign/stop", "zzroot", body={"mode": mode})
+                self.assertEqual(status, 200, body)
+                self.assertEqual(list(body), ["app", "mode", "requested_at", "removed_request"])
+                self.assertEqual((body["app"], body["mode"], body["removed_request"]), ("zzdel", "annuler", True))
+                self.assertFalse(os.path.exists(DEMANDE))
+                self.assertFalse(os.path.exists(ARRET), "rien à arrêter : aucun arret.json")
+        self.assertEqual(web("POST", "/relais/campaign/stop", "zzroot", body={"mode": "annuler"}), ERR["none"])
+
+    def test_15_stop_campagne_en_cours(self):
+        write_etat(campagne(terminal=False))
+        for mode in ("annuler", "terminer"):
+            with self.subTest(mode=mode):
+                status, body = web("POST", "/relais/campaign/stop", "zzroot", body={"mode": mode})
+                self.assertEqual(status, 200, body)
+                self.assertEqual((body["app"], body["mode"], body["removed_request"]), ("zzdel", mode, False))
+                self.assertRegex(body["requested_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+                with open(ARRET) as fh:
+                    self.assertEqual(json.load(fh), {"v": 1, "mode": mode, "by": "zzroot", "at": body["requested_at"]})
+                self.assert_file(ARRET)
+        self.assertTrue([a for a in audits("relais_campaign_stop") if a["result"] == "ok"])
+
+    def test_16_stop_refus(self):
+        for b in ({}, {"mode": "stop"}, {"mode": None}, {"mode": ["annuler"]}, {"mode": "ANNULER"}):
+            with self.subTest(b=b):
+                self.assertEqual(web("POST", "/relais/campaign/stop", "zzroot", body=b), ERR["mode"])
+        self.assertEqual(web("POST", "/relais/campaign/stop", "zzroot", body={"mode": "terminer"}), ERR["none"])
+        write_etat(campagne(terminal=True, statut="annulee"))
+        self.assertEqual(web("POST", "/relais/campaign/stop", "zzroot", body={"mode": "terminer"}), ERR["none"])
+        write_etat(None)
+        self.assertEqual(web("POST", "/relais/campaign/stop", "zzroot", body={"mode": "terminer"}), ERR["none"])
+        write_etat(campagne(terminal=False))
+        self.assertEqual(web("POST", "/relais/campaign/stop", "zzroot", body={"mode": "x"}), ERR["mode"],
+                         "mode contrôlé avant l'état")
+        self.assertFalse(os.path.exists(ARRET))
+        self.assertTrue([a for a in audits("relais_campaign_stop") if a["result"] == "refused"])
+
+    def test_17_campaign_request_illisible_ou_mal_formee(self):
+        os.makedirs(CAMP)
+        for content in ("[1]", json.dumps({"app": "zzdel"}), json.dumps({"app": "zzdel", "budget": "15", "by": "z",
+                                                                            "at": "t", "spec": None})):
+            with self.subTest(content=content[:20]):
+                with open(DEMANDE, "w") as fh:
+                    fh.write(content)
+                self.assertIsNone(web("GET", "/relais", "zzroot")[1]["campaign_request"])
 
 
 if __name__ == "__main__":

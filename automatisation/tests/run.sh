@@ -452,6 +452,14 @@ check "ecrire (nuits) → code 0, origine reglage, par sacha, marqueurs présent
 check "surcharge en 600 dans A/prompts (0700), .meta.json, entrée supprimée" bash -c "test \"\$(stat -c %a '$ST/prompts')\" = 700 && test \"\$(stat -c %a '$ST/prompts/securite.md')\" = 600 && python3 -c 'import json;assert json.load(open(\"$ST/prompts/securite.md.meta.json\"))[\"by\"]==\"sacha\"' && test ! -e '$ST/pr-in.json'"
 PE '{"nom":"relais-commun.md","texte":"Projet {{app}} ({{depot}}), élément {{element}}, phase {{phase}}, fin {{fin}}."}'; rc=$?
 check "ecrire (relais) avec les marqueurs du relais → code 0" test $rc = 0
+PRJ prompts --json
+check "prompts de campagne (relais-campagne-fusion/inventaire/travail) listés : famille relais, rôle relais-source" PJ "
+p={x['nom']:x for x in d['prompts']}
+assert all((p[n]['famille'],p[n]['role'],p[n]['source_relais'])==('relais','relais-source',n[7:-3]) for n in ('relais-campagne-fusion.md','relais-campagne-inventaire.md','relais-campagne-travail.md')), [n for n in p if 'campagne' in n]
+assert all(set(p[n]['marqueurs'])<={'app','depot','element','source','phase','fin'} for n in p if n.startswith('relais-campagne-'))"
+PE '{"nom":"relais-campagne-travail.md","texte":"Campagne {{element}} sur {{app}} ({{depot}}), phase {{phase}}, source {{source}}, fin {{fin}}."}'; rc=$?
+check "ecrire (relais-campagne-travail.md) avec les marqueurs du relais → code 0, origine reglage" bash -c "test $rc = 0 && test -f '$ST/prompts/relais-campagne-travail.md'"
+PRJ prompts depot relais-campagne-travail.md
 refuse_pr() {  # refuse_pr <libellé> <json> <première ligne attendue (regex)>
   PE "$2"; local rc=$?
   if [[ $rc == 2 && ! -e "$ST/pr-in.json" ]] && head -1 "$T/err" | grep -qE "$3" && ! head -1 "$T/err" | grep -qF "$T"; then ok "prompt refusé : $1"
@@ -461,6 +469,7 @@ cp "$ST/prompts/securite.md" "$T/sec.sav"
 refuse_pr "marqueur du relais dans un prompt des nuits" '{"nom":"securite.md","texte":"Voir {{app}}"}' '^marqueur inconnu : \{\{app\}\}$'
 refuse_pr "marqueur des nuits dans un prompt du relais" '{"nom":"relais-commun.md","texte":"Voir {{tache}}"}' '^marqueur inconnu : \{\{tache\}\}$'
 refuse_pr "marqueur mal écrit" '{"nom":"securite.md","texte":"Voir {{ tache }}"}' '^marqueur inconnu'
+refuse_pr "marqueur inconnu dans un prompt de campagne" '{"nom":"relais-campagne-inventaire.md","texte":"Voir {{plan}}"}' '^marqueur inconnu : \{\{plan\}\}$'
 refuse_pr "nom absent du dépôt" '{"nom":"nouvelle.md","texte":"x"}' '^prompt inconnu : nouvelle\.md$'
 refuse_pr "nom avec chemin" '{"nom":"../x.md","texte":"x"}' '^prompt inconnu'
 refuse_pr "texte vide" '{"nom":"securite.md","texte":"  \n "}' '^texte vide$'
