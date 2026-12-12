@@ -55,6 +55,7 @@ class Command(BaseCommand):
                 json=definition,
                 headers={'Authorization': f'Bearer {token}'},
                 timeout=_TIMEOUT_S,
+                allow_redirects=False,   # le jeton ne part jamais vers l'hôte d'une redirection
             )
         except requests.RequestException as exc:
             return f'IA : oauth-hub injoignable ({type(exc).__name__}), définition non enregistrée.'

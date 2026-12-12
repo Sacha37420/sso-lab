@@ -97,6 +97,23 @@ class EnregistrerIaTests(SimpleTestCase):
         line, _, _ = self.run_cmd(put=Resp(400, {'code': 'invalid', 'field': '<script>' + HUB}))
         self.assertEqual(line, 'IA : définition refusée par oauth-hub.')
 
+    def test_redirection_non_suivie(self):
+        self.write(DEFINITION)
+        line, post, put = self.run_cmd(put=Resp(302))
+        self.assertEqual(line, 'IA : oauth-hub a répondu HTTP 302, définition non enregistrée.')
+        self.assertEqual(put.call_count, 1)
+        self.assertIs(put.call_args.kwargs['allow_redirects'], False)
+        self.assertIs(post.call_args.kwargs['allow_redirects'], False)
+
+    def test_redirection_keycloak_non_suivie(self):
+        self.write(DEFINITION)
+        with self.assertLogs('api.lab_ai', level='WARNING'):
+            line, post, put = self.run_cmd(kc=Resp(302))
+        self.assertEqual(line, 'IA : compte de service indisponible, définition non enregistrée.')
+        self.assertEqual(post.call_count, 1)
+        self.assertIs(post.call_args.kwargs['allow_redirects'], False)
+        put.assert_not_called()
+
     def test_403(self):
         self.write(DEFINITION)
         line, _, _ = self.run_cmd(put=Resp(403, {'code': 'forbidden'}))

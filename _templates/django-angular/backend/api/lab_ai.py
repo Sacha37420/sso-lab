@@ -13,9 +13,11 @@ La clé de l'environnement Modal est redemandée à oauth-hub à chaque appel (j
 mise en cache : une désactivation ou un budget atteint prennent effet aussitôt). Seul
 le jeton client_credentials du compte de service est gardé, jusqu'à 30 s avant `exp`.
 
-Sécurité : jamais `str(exc)` d'une exception `requests` (elle porte l'URL) ; le journal
-ne reçoit que le type d'erreur et un code HTTP, jamais une clé, une URL ni le contenu
-des messages.
+Sécurité : aucune redirection suivie (`allow_redirects=False` partout) — `requests`
+renverrait `Modal-Key`/`Modal-Secret`, le secret client ou le jeton à l'hôte de la
+redirection ; une réponse 3xx est un échec comme un autre (`unavailable`). Jamais
+`str(exc)` d'une exception `requests` (elle porte l'URL) ; le journal ne reçoit que le
+type d'erreur et un code HTTP, jamais une clé, une URL ni le contenu des messages.
 
 Dans une vue, une erreur se rend ainsi (forme uniforme, jamais 500) :
 
@@ -144,6 +146,7 @@ def _service_token() -> str:
             data={'grant_type': 'client_credentials', 'client_id': client_id,
                   'client_secret': secret},
             timeout=_HUB_TIMEOUT_S,
+            allow_redirects=False,
         )
     except requests.RequestException as exc:
         _fail('unavailable', f'Keycloak injoignable ({type(exc).__name__})')
@@ -183,7 +186,7 @@ def _fetch_key(user_token, on_behalf_of) -> dict:
             'json': {'on_behalf_of': str(on_behalf_of)},
         }
     try:
-        resp = requests.post(url, timeout=_HUB_TIMEOUT_S, **kwargs)
+        resp = requests.post(url, timeout=_HUB_TIMEOUT_S, allow_redirects=False, **kwargs)
     except requests.RequestException as exc:
         _fail('unavailable', f'oauth-hub injoignable ({type(exc).__name__})')
 
@@ -233,7 +236,8 @@ def _call_modal(service: str, path: str, payload: dict, user_token, on_behalf_of
     delay = 1.0
     while True:
         try:
-            resp = requests.post(url, json=payload, headers=headers, timeout=_timeout_s())
+            resp = requests.post(url, json=payload, headers=headers, timeout=_timeout_s(),
+                                 allow_redirects=False)
         except requests.Timeout:
             _fail('timeout', f'service {service}')
         except requests.RequestException as exc:

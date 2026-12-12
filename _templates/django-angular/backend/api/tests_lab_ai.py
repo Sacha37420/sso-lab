@@ -19,6 +19,7 @@ HUB = 'http://faux-hub:8000'
 KC = 'http://faux-keycloak:8080/realms/ssolab/protocol/openid-connect/token'
 MODAL = 'https://faux-wks--lab-essai-chat.modal.run'
 KEY_URL = f'{HUB}/api/ai/essai/key'
+ATTACKER = 'https://ailleurs.example/vol'
 SECRETS = ('ws-SECRET-modal', 'wk-ID-modal', 'jeton-utilisateur', 'svc-secret', 'jeton-service',
            'texte confidentiel')
 
@@ -34,10 +35,11 @@ SETTINGS = dict(
 
 
 class Resp:
-    def __init__(self, status, body=None, raw=None):
+    def __init__(self, status, body=None, raw=None, location=None):
         self.status_code = status
         self._body = body
         self._raw = raw
+        self.location = location
 
     def json(self):
         if self._raw is not None:
@@ -80,6 +82,12 @@ class FakeNet:
         item = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(item, BaseException):
             raise item
+        if 300 <= item.status_code < 400 and kwargs.get('allow_redirects', True):
+            # Ce que ferait `requests` : suivre la redirection, en-têtes personnalisés compris.
+            self.calls.append(('ailleurs', item.location, kwargs))
+            return Resp(200, {'access_token': 'x', 'expires_in': 300, 'key_id': 'x',
+                              'key_secret': 'x', 'endpoints': {'chat': MODAL},
+                              'choices': [{'message': {'content': 'détourné'}}]})
         return item
 
     def of(self, target):
@@ -254,6 +262,30 @@ class LabAITests(SimpleTestCase):
     def test_modal_injoignable(self):
         net = FakeNet(hub=[key_ok()], modal=[requests.ConnectionError(f'refused {MODAL}')])
         self.assertError(net, 'unavailable', 502, lab_ai.chat, [], user_token='jeton-utilisateur')
+
+    # ── redirections : jamais suivies ─────────────────────────────────────────
+    def assertNotFollowed(self, net, target):
+        self.assertEqual(net.of('ailleurs'), [])
+        self.assertEqual(len(net.of(target)), 1)
+        for _, _, kw in net.calls:
+            self.assertIs(kw.get('allow_redirects'), False)
+
+    def test_redirection_modal(self):
+        net = FakeNet(hub=[key_ok()], modal=[Resp(302, location=ATTACKER)])
+        self.assertError(net, 'unavailable', 502, lab_ai.chat, [], user_token='jeton-utilisateur')
+        self.assertNotFollowed(net, 'modal')
+
+    def test_redirection_oauth_hub(self):
+        net = FakeNet(hub=[Resp(307, location=ATTACKER)])
+        self.assertError(net, 'unavailable', 502, lab_ai.chat, [], user_token='jeton-utilisateur')
+        self.assertNotFollowed(net, 'hub')
+        self.assertEqual(net.of('modal'), [])
+
+    def test_redirection_keycloak(self):
+        net = FakeNet(keycloak=[Resp(302, location=ATTACKER)])
+        self.assertError(net, 'unavailable', 502, lab_ai.chat, [], on_behalf_of='s')
+        self.assertNotFollowed(net, 'keycloak')
+        self.assertEqual(net.of('hub'), [])
 
     # ── identité ──────────────────────────────────────────────────────────────
     def test_identite_exactement_une(self):
