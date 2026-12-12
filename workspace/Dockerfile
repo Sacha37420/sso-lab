@@ -34,7 +34,7 @@ ARG EXT_PYTHON_VERSION=2026.4.0
 # Service de conversation (chat/) : version exacte dans chat/package.json et verrou
 # chat/package-lock.json (somme d'intégrité). L'ARG ci-dessous la RÉPÈTE pour que ce fichier
 # reste la liste des versions : le build échoue s'il diverge du verrou.
-ARG WS_VERSION=8.21.3
+ARG WS_VERSION=8.23.0
 # Extension officielle d'Anthropic pour VS Code (contrat « claude-code-app-builder » v3, I2) :
 # paquet linux-x64 d'Open VSX, publié le 2026-10-09 (même version que le CLI ci-dessus ; son
 # binaire embarqué annonce « 2.1.296 (Claude Code) »). Somme = celle publiée par Open VSX
