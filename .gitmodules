@@ -50,3 +50,7 @@
 	path = deploiement/test-video
 	url = https://github.com/Sacha37420/test-video.git
 	update = none
+[submodule "deploiement/pro-domicile"]
+	path = deploiement/pro-domicile
+	url = https://github.com/Sacha37420/pro-domicile.git
+	update = none
