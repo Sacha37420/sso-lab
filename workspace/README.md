@@ -28,7 +28,7 @@ ACP de Claude (Agent SDK) n'est plus dans l'image. Voir « Disposition « conver
 | uv | 0.13.0 (copié de `ghcr.io/astral-sh/uv:0.13.0`) | `/usr/local/bin/uv` |
 | Extension Python | `ms-python.python@2026.4.0` (Open VSX) | `/opt/lab/extensions` |
 | Service de conversation | `chat/server.js` + page statique | `/opt/lab/chat` |
-| … son WebSocket | `ws@8.21.3` (npm, verrou `chat/package-lock.json`) | `/opt/lab/chat/node_modules` |
+| … son WebSocket | `ws@8.23.0` (npm, verrou `chat/package-lock.json`, généré avec `--before=2026-11-27` : corrige GHSA-37g9-w4hg-h9qr) | `/opt/lab/chat/node_modules` |
 | … agent ACP de Vibe | `vibe-acp`, fourni par `mistral-vibe` | `/usr/local/bin/vibe-acp` |
 | Commande `lab-essai` | `bin/lab-essai` (Python de l'image, bibliothèque standard seule) | `/usr/local/bin/lab-essai` |
 | Extension Claude Code | `Anthropic.claude-code@2.1.296` (Open VSX, `linux-x64`, publiée le 2026-10-09, sha256 vérifié), **intégrée** à code-server, non modifiée ; elle lance son propre binaire `resources/native-binary/claude` (2.1.296, comme le CLI) | `/usr/lib/code-server/lib/vscode/extensions/anthropic.claude-code` |
@@ -442,6 +442,44 @@ Décisions de ce secteur (questions ouvertes du contrat, §8) :
   `LAB_MCP_TOKEN`, elle n'empêche ni `claude` ni `app-builder` (constaté, section 11).
 - **Pas de tâche VS Code** pour `lab-conception` : secours d'un mot, annoncé par `LISEZMOI.md`.
 
+## IA Modal de l'utilisateur dans l'espace (chantier `modal-ia`, contrat v2, I6)
+
+L'utilisateur a activé l'IA « lab-workspace » dans oauth-hub (son compte Modal, son environnement).
+Dans lab-admin, « Modal dans mon espace » obtient la clé d'oauth-hub, puis **son navigateur** la
+remet à l'espace, même origine, **sans `Authorization`** : `POST /ws/<uid>/_chat/api/modal-key`.
+Ni le moteur ni lab-admin ne la transportent côté serveur ; `/ws/` n'entre jamais dans `tokenBases()`.
+
+| Route (service `:8090`) | Réponse |
+|---|---|
+| `GET api/modal-key` (et `HEAD`) | `200 {"set": <bool>, "key_id": "wk-…"\|null}` — jamais le secret, `Cache-Control: no-store` |
+| `POST api/modal-key`, `{"endpoint_url", "key_id", "key_secret", "model"}` | dans l'ordre : `403 {"error":"origin"}` (Origin absente ou ≠ hôte public, corps non lu) · `400 {"error":"invalid","field":"body"}` (pas du JSON, `Content-Type` ≠ `application/json`, > 4 Kio, champ inconnu) · `400 … "field":"endpoint_url"` (`https://<sous-domaine>.modal.run` ou `.modal.direct`, sans chemin, port, identifiants, requête) · `… "key_id"` (`^wk-[A-Za-z0-9]{8,128}$`) · `… "key_secret"` (`^ws-[A-Za-z0-9]{8,128}$`) · `… "model"` (`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`) · `409 {"error":"already_set","key_id"}` · `500 {"error":"failed"}` (tmpfs absent ou non sûr : rien écrit) · `201 {"ok": true, "key_id"}` |
+
+- **Rangement** : `/run/lab-modal/key.json` (0600, création exclusive par lien dur, jamais écrasée).
+  `/run/lab-modal` est un **tmpfs 0700 posé par le moteur**, dans les deux modes ; le service vérifie
+  à chaque écriture que c'est un tmpfs (type du système de fichiers), à lui, en 0700 — sinon `500`
+  et rien d'écrit. L'entrée le vérifie au démarrage et prévient s'il manque (l'espace démarre).
+  La clé disparaît à la fermeture de l'espace ; une nouvelle clé = un nouvel espace (ou `rotate`).
+- **Vibe** reçoit la configuration **par l'environnement de son processus seulement** (couche
+  `VIBE_*` de Vibe 2.26.1, au-dessus de `~/.vibe/config.toml` et du `.vibe/config.toml` du projet) :
+  `LAB_MODAL_API_KEY=<key_id>.<key_secret>`, `VIBE_PROVIDERS` (fournisseur `lab-modal`,
+  `api_base = endpoint_url + "/v1"`, style `openai`, `api_key_env_var = "LAB_MODAL_API_KEY"` —
+  le **nom**), `VIBE_MODELS` (alias `lab-modal`, nom = `model`), `VIBE_ACTIVE_MODEL=lab-modal`.
+  Vibe envoie `Authorization: Bearer <key_id>.<key_secret>`, forme que le proxy Modal accepte
+  (doc « webhook-proxy-auth »). Rien n'est écrit dans `~/.vibe` : ni `config.toml`, ni `.env` ;
+  Vibe recopie sa configuration dans ses sessions, mais elle n'y porte que le nom de la variable
+  (vérifié, section 12).
+- **Écran de conversation** : l'agent lit l'environnement à son démarrage. À la remise, un agent
+  au repos que personne ne regarde est arrêté ; sinon Modal s'applique au prochain démarrage
+  (arrêt d'inactivité, « réessayer »).
+- **Terminal** : `lab-modal` (= `vibe` sur Modal, mêmes variables, la clé n'apparaît dans aucune
+  ligne de commande), `lab-modal statut` (identifiant, adresse, modèle ; jamais le secret).
+- **Conception** : la remise fonctionne aussi (le tmpfs y est posé par le moteur) ; l'écran de
+  conversation y étant désactivé, Modal ne sert que par `lab-modal` dans le terminal.
+- Limite assumée : la clé est lisible par tout ce que l'utilisateur lance dans **son** espace
+  (fichier, environnement de Vibe et des commandes qu'il exécute) — c'est sa clé, pour son IA.
+- Mode « demander » : inchangé, imposé à l'ouverture **et à toute reprise** d'une conversation, y
+  compris une conversation encore vivante que l'agent a fait changer de mode de lui-même.
+
 ## Vérifier
 
 ```bash
@@ -449,6 +487,7 @@ bash workspace/verify.sh                    # ~13 min, navigateur réel compris 
 bash workspace/verify.sh --sans-navigateur  # sans Chromium : curl et protocole seulement
 bash workspace/verify.sh --conversation     # ~5 min, section 10 seule (service de conversation)
 bash workspace/verify.sh --conception       # section 11 seule (mode conception, I2)
+bash workspace/verify.sh --modal            # section 12 seule (clé Modal, chantier modal-ia, I6)
 ```
 
 La section 11 (`tests/conception.sh`) lance l'espace avec l'environnement et les montages exacts

@@ -49,7 +49,11 @@ const sansIdentifiants = () => fs.existsSync(path.join(RACINE, 'sans-identifiant
 const dort = ms => new Promise(r => setTimeout(r, ms));
 
 journal(`env cwd=${process.cwd()} LAB_APP=${process.env.LAB_APP || ''} LAB_UID=${process.env.LAB_UID || ''} ` +
-  `jeton_mcp=${process.env.LAB_MCP_TOKEN ? 'present' : 'absent'} claude_exe=${process.env.CLAUDE_CODE_EXECUTABLE || ''}`);
+  `jeton_mcp=${process.env.LAB_MCP_TOKEN ? 'present' : 'absent'} claude_exe=${process.env.CLAUDE_CODE_EXECUTABLE || ''} ` +
+  // Configuration Modal reçue (chantier « modal-ia », I6) : la forme, jamais la valeur de la clé.
+  `modal_cle=${process.env.LAB_MODAL_API_KEY ? (/^wk-[A-Za-z0-9]+\.ws-[A-Za-z0-9]+$/.test(process.env.LAB_MODAL_API_KEY) ? 'forme_ok' : 'forme_ko') : 'absente'} ` +
+  `modal_conf=${(() => { try { const pr = JSON.parse(process.env.VIBE_PROVIDERS || '[]')[0] || {}; const mo = JSON.parse(process.env.VIBE_MODELS || '[]')[0] || {};
+    return [pr.name, pr.api_base, pr.api_key_env_var, mo.name, mo.provider, process.env.VIBE_ACTIVE_MODEL].map(x => x || '-').join(','); } catch { return 'illisible'; } })()}`);
 
 // ── JSON-RPC ──────────────────────────────────────────────────────────────
 let n = 0; const attente = new Map();

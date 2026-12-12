@@ -152,6 +152,13 @@ RUN chmod 0755 /usr/local/bin/lab-conception \
  && bash -n /usr/local/bin/lab-conception && lab-conception --help >/dev/null \
  && test -f /opt/lab/chat/public/conception.html && test -f /opt/lab/chat/public/claude.html
 
+# IA Modal de l'utilisateur (chantier « modal-ia », contrat v2, I6) : `lab-modal` lance Vibe dans le
+# terminal sur la clé remise à l'espace (/run/lab-modal, tmpfs posé par le moteur), par
+# l'environnement seulement — comme l'écran de conversation. Aucune configuration dans l'image.
+COPY bin/lab-modal /usr/local/bin/lab-modal
+RUN chmod 0755 /usr/local/bin/lab-modal \
+ && bash -n /usr/local/bin/lab-modal && lab-modal --help >/dev/null
+
 # Extension Claude Code d'Anthropic, INTÉGRÉE à code-server (comme lab-essai) : hors de la maison,
 # non modifiée, présente dans tout espace — y compris pour un dev dont la maison a déjà ses
 # extensions (celles de /opt/lab/extensions ne sont recopiées qu'au tout premier démarrage).

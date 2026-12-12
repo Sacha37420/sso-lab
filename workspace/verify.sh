@@ -2,12 +2,15 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # verify.sh — vérification réelle et rejouable de l'image lab-workspace (I7).
 #
-#   bash workspace/verify.sh [--sans-navigateur] [--conversation] [--conception] [--garder]
+#   bash workspace/verify.sh [--sans-navigateur] [--conversation] [--conception] [--modal] [--garder]
 #
 #   --conversation : ne joue que la section 10 (service de conversation avec le faux agent).
 #   --conception   : ne joue que la section 11 (espace en conception, chantier
 #                    « claude-code-app-builder », I2 : entrée, récepteur du jeton à travers la
 #                    passerelle du lab — même Caddyfile, faux forward_auth —, lab-conception).
+#   --modal        : ne joue que la section 12 (clé Modal remise à l'espace, chantier « modal-ia »,
+#                    I6 : récepteur à travers la passerelle, tmpfs, Vibe réel contre un faux
+#                    serveur compatible OpenAI, commande lab-modal).
 #
 # Couvre l'éditeur (code-server, :8080) ET le service de conversation (:8090, chantier
 # « espace-chat ») : vrai agent ACP (Vibe, seul assistant de cet écran ; Claude se parle dans
@@ -45,14 +48,15 @@ MEM="${WS_MEM:-2g}"; CPUS="${WS_CPUS:-1}"; PIDS="${WS_PIDS:-512}"
 P="${WS_VERIFY_PREFIX:-ws-test-image}"
 [[ "$P" =~ ^[a-z][a-z0-9-]{2,30}$ && "$P" != lab* ]] || { echo "WS_VERIFY_PREFIX invalide" >&2; exit 2; }
 CAPTURES="${WS_VERIFY_CAPTURES:-}"
-NAVIGATEUR=1; GARDER=0; CONV_SEULE=0; CONC_SEULE=0
+NAVIGATEUR=1; GARDER=0; CONV_SEULE=0; CONC_SEULE=0; MODAL_SEULE=0
 for a in "$@"; do
   case "$a" in
     --sans-navigateur) NAVIGATEUR=0 ;;
     --garder) GARDER=1 ;;
     --conversation) CONV_SEULE=1 ;;      # section 10 seule (service de conversation, faux agent)
     --conception) CONC_SEULE=1 ;;        # section 11 seule (espace en conception, I2)
-    *) echo "Usage : bash workspace/verify.sh [--sans-navigateur] [--conversation] [--conception] [--garder]" >&2; exit 2 ;;
+    --modal) MODAL_SEULE=1 ;;            # section 12 seule (clé Modal, chantier « modal-ia », I6)
+    *) echo "Usage : bash workspace/verify.sh [--sans-navigateur] [--conversation] [--conception] [--modal] [--garder]" >&2; exit 2 ;;
   esac
 done
 
@@ -79,7 +83,7 @@ nettoie() {
   [[ $GARDER -eq 1 ]] && { echo; echo "(--garder : conteneurs/réseaux $P-* et $TMP laissés en place)"; return; }
   local c; c="$(docker ps -aq --filter "name=^${P}-" 2>/dev/null)"
   [[ -n "$c" ]] && docker rm -f $c >/dev/null 2>&1
-  docker network rm "$P-net" "$P-net2" "$P-net3" >/dev/null 2>&1
+  docker network rm "$P-net" "$P-net2" "$P-net3" "$P-net4" >/dev/null 2>&1
   # Vibe pose des dossiers en lecture seule dans sa maison : rendre inscriptible avant d'effacer.
   [[ -n "${TMP:-}" && -d "$TMP" ]] && { chmod -R u+rwX "$TMP" 2>/dev/null; rm -rf "$TMP"; }
 }
@@ -187,7 +191,7 @@ cat > "$TMP/Caddyfile" <<EOF
 EOF
 chmod 644 "$TMP/Caddyfile"
 
-if [[ $CONV_SEULE -eq 0 && $CONC_SEULE -eq 0 ]]; then
+if [[ $CONV_SEULE -eq 0 && $CONC_SEULE -eq 0 && $MODAL_SEULE -eq 0 ]]; then
 # ═════════════════════════════════════════════════════════════════════════════
 titre "1. Outils et enfermement (conteneur sans réseau, options d'I3)"
 SORTIE="$(docker run --rm --name "$P-outils" --network none "${ENFERME[@]}" "$IMAGE" bash -c '
@@ -620,7 +624,7 @@ R="$(dx "$P-a" timeout 60 lab-essai status 2>&1)"; RC=$?
 docker rm -f "$P-a" >/dev/null 2>&1
 fi   # fin des sections 1 à 9 (sautées avec --conversation)
 
-if [[ $CONC_SEULE -eq 0 ]]; then
+if [[ $CONC_SEULE -eq 0 && $MODAL_SEULE -eq 0 ]]; then
 # ═════════════════════════════════════════════════════════════════════════════
 titre "10. Service de conversation : conversation complète avec le faux agent ACP"
 # Espace « carol » : Vibe, seul assistant de l'écran de conversation (Claude se parle dans VS Code,
@@ -770,7 +774,8 @@ fi
 
 fi   # fin de la section 10 (sautée avec --conception)
 
-[[ $CONV_SEULE -eq 0 ]] && source "$ICI/tests/conception.sh"   # section 11 (I2)
+[[ $CONV_SEULE -eq 0 && $MODAL_SEULE -eq 0 ]] && source "$ICI/tests/conception.sh"   # section 11 (I2)
+[[ $CONV_SEULE -eq 0 && $CONC_SEULE -eq 0 ]] && source "$ICI/tests/modal.sh"         # section 12 (modal-ia, I6)
 
 # ═════════════════════════════════════════════════════════════════════════════
 printf '\n\033[1m── Bilan\033[0m\n'
