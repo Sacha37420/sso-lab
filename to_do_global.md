@@ -42,7 +42,8 @@ test est fait, et coché dans la feuille de route de l'app.
 - le média d'un arbre privé est lu par son propriétaire et refusé à un autre compte (404) ;
 - le relais de craft-lab ne voit ni `DB_` ni `SECRET` ;
 - les clés déjà enregistrées côté serveur (code-route, craft-lab, restauration, robot-lab) se
-  déchiffrent toutes.
+  déchiffrent toutes. *(Ces coffres de clés d'IA sont purgés depuis le 2026-12-12 : voir « Après le
+  chantier modal-ia ».)*
 
 **Après le chantier « failles »**
 - [ ] ⚠ **Le pgAdmin partagé (`dev-pgadmin`, par tunnel) ne peut plus se connecter** : il utilise le client
@@ -54,12 +55,29 @@ test est fait, et coché dans la feuille de route de l'app.
 - [ ] Te connecter avec ton compte (et ton OTP s'il y en a un) à deux ou trois apps : Keycloak 26.
 - [ ] Ressaisir une fois les clés qui étaient gardées dans le navigateur, puis faire un appel réel
       avec chacune :
-  - app-builder : clés Claude et Mistral, une conversation ;
-  - traitement-de-fichiers-compils : clé OCR Mistral, un OCR ;
+  - app-builder : clés Claude et Mistral, une conversation (App Builder garde son coffre à clés
+    personnelles, en plus de l'IA Modal) ;
   - carto-lab : clé Météo-France, la page Météo ;
   - arbre-genealogique : identifiants des fournisseurs externes, une recherche.
-- [ ] Un appel IA réel dans code-route (génération), craft-lab et robot-lab ; un appel Météo-France
-      dans restauration. Leurs clés se lisent, mais aucun appel n'a été fait.
+  - ~~traitement-de-fichiers-compils : clé OCR Mistral~~ — remplacé par l'IA Modal (2026-12-12).
+- [ ] Un appel Météo-France dans restauration. ~~Un appel IA réel dans code-route, craft-lab et
+      robot-lab~~ : remplacé par les essais Modal ci-dessous.
+
+**Après le chantier « modal-ia » (2026-12-12, `chantiers/modal-ia/RAPPORT.md`)** — l'IA de
+code-route, craft-lab, restauration, robot-lab, bilan-thermique et tdfc passe par le compte Modal de
+chaque utilisateur, via oauth-hub ; leurs anciens coffres de clés d'IA sont purgés. Tout est déployé ;
+aucun appel réel n'a pu être fait (aucun compte Modal relié) :
+- [ ] Créer ton compte Modal (offre Starter), régler la **limite de dépense à 0 $** au tableau de
+      bord Modal (aucune API ne le fait), créer un jeton.
+- [ ] Le déposer dans oauth-hub → « Mes clés », puis activer une app dans « Mes IA » : premier
+      **build réel** (à vérifier : `Server.get_url()` avant le premier conteneur, `proxy-tokens allow`
+      sur Starter, `billing summary` lu par la garde de dépense).
+- [ ] Un appel réel par type : chat (code-route ou robot-lab), OCR (tdfc), image (craft-lab), et
+      depuis un espace (« Modal dans mon espace » de lab-admin, puis `lab-modal` / Vibe).
+- [ ] Ⓟ **D6** (RAPPORT.md) : sans RBAC chez Modal, un jeton de proxy vaut pour tout l'espace Modal
+      du titulaire — la clé d'une app ouvre les autres apps du même utilisateur. À accepter ou non.
+- [ ] Jeton GitHub à portée fine des nuits : vérifier qu'il a **Issues : write** (commentaire et
+      étiquette refusés en 403 jusqu'au 2026-12-12 ; le journal de la prochaine nuit le dira).
 - [ ] craft-lab : une partie multijoueur, textures Phaser en jeu.
 - [ ] robot-lab : une session sur un vrai site HTTPS (le proxy de sortie de l'engine).
 - [ ] Console Keycloak : elle ne s'ouvre plus, ni par Caddy ni par tunnel (la connexion part vers
@@ -108,7 +126,8 @@ Les 16 failles F1 à F16 du contrat sont corrigées et **en service** ; tout est
       ⚠ `infra` servait encore au pgAdmin partagé : voir « Tests à mener par le propriétaire ».
 - [x] **T4 (F5)** : plus de `?token=` nulle part, storage compris.
 - [x] **F6, F7** : clés d'API dans un coffre serveur (`VAULT_ENCRYPTION_KEY`), plus rien en `localStorage`.
-      `SECRET_KEY` peut tourner sans rien détruire (fait pour craft-lab).
+      `SECRET_KEY` peut tourner sans rien détruire (fait pour craft-lab). Depuis le 2026-12-12 (modal-ia),
+      les coffres de clés d'IA des apps sont purgés ; le coffre ne garde que des secrets non-IA.
 - [x] **F8** conciergerie, **F9** craft-lab, **F10** lab-admin : voir leurs feuilles de route.
 - [x] **F11** : Keycloak 26.8.1 en `start --optimized` sur PostgreSQL. La console et le realm `master` ne sont plus servis.
       Retour arrière clos et gel levé le 2026-11-11 (CLAUDE.md, « Keycloak 26 »).
@@ -186,7 +205,7 @@ exploitables dès l'arrivée d'un tiers dans `developers`.
    - Il reçoit `E2E_MEMBER_PASSWORD`, alors que `e2e_member` est dans `admins`, donc entre dans `/code`.
    - `sso-net` n'est pas `internal`.
    - ⚙ chantier R1 : conteneur jetable par exécution, montage limité au dossier `e2e/`, spec imposé égal au gabarit, réseau sans sortie, `e2e_member` hors `admins`.
-2. **P1 [C] `robot-lab-engine` et `craft-lab-relay` reçoivent `env_file: .env` complet** : `SECRET_KEY`, qui est aussi la clé Fernet des clés IA, et `DB_PASSWORD` de `dev_sacha`, propriétaire des schémas des 12 apps. Ils n'en lisent que 2 ou 3 variables. Voir les feuilles de route de [robot-lab](deploiement/robot-lab/FEUILLE_DE_ROUTE.md) et [craft-lab](deploiement/craft-lab/FEUILLE_DE_ROUTE.md).
+2. **P1 [C] `robot-lab-engine` et `craft-lab-relay` reçoivent `env_file: .env` complet** : `SECRET_KEY`, qui est aussi la clé Fernet des clés IA, et `DB_PASSWORD` de `dev_sacha`, propriétaire des schémas des 12 apps. Ils n'en lisent que 2 ou 3 variables. *(Réglé le 2026-10-31 : `environment:` seul, voir CLAUDE.md « Conteneurs auxiliaires sans `.env` » ; les clés IA de robot-lab et craft-lab n'existent plus depuis le 2026-12-12.)* Voir les feuilles de route de [robot-lab](deploiement/robot-lab/FEUILLE_DE_ROUTE.md) et [craft-lab](deploiement/craft-lab/FEUILLE_DE_ROUTE.md).
 3. **P1 [C] Ports publiés sur toutes les interfaces** : lab-admin (8083/4201), storage (8093), oauth-hub (8100), app-builder (8087), et vraisemblablement chaque app selon `.ports`. L'API reste authentifiée, mais tout le LAN contourne Caddy. Lier à `127.0.0.1` ou retirer les `ports:`, ce qui touche `validate_compose.py` et `.ports`.
 4. **P1 [C] `redirectUris: ["*"]` sur 21 clients Keycloak**, plus des URI vers l'ancienne IP WAN : `create-app-client.sh:932-938` ne fait qu'ajouter. Voir T3.
 5. **P2 [C] Le parcours réel d'un développeur n'a jamais été joué** : première connexion d'un vrai compte, GitHub, projet, espace, `lab-essai`, push, déploiement, webhook, ticket, pgAdmin personnel connecté. Voir T10.
@@ -580,7 +599,7 @@ sont ici.
       transmise, « non déployé », liste des routes, clés réellement transmises, point 3 « Caddy » prouvé) ;
       `API.md` : `POST /me/smtp` rend 201, `GET /mcp/healthz` décrite. Restent en doute : 37 routes (pas 34),
       point 2 « reste à vérifier » (test-video créé par GitHub le 2026-10-14, jamais déployé).
-  - Le bandeau d'`API.md` (l. 12-17) dit encore « oauth-hub ne fait confiance ni à lab-mcp ni à lab-admin » et « moteur non déployé ». Les deux sont faux.
+  - *(Corrigé, voir ci-dessus.)* Le bandeau d'`API.md` (l. 12-17) disait « oauth-hub ne fait confiance ni à lab-mcp ni à lab-admin » et « moteur non déployé ». Les deux sont faux.
   - `README.md:285` : `LAB_PREVIEW_TTL_H` est bien transmise.
   - `README.md:338-344` : « reste à vérifier » partiellement fait.
 - [ ] **M2 · P2** : suite cœur rejouable `tests/core/run.sh` (`harness.py` + `compare.py`, sur des doubles). Il n'existe pas de non-régression pour le déploiement, les droits et le SQL. Test : deux exécutions vertes de suite, rien laissé derrière.
@@ -650,13 +669,13 @@ sous-module. La commande de test est celle qu'`app-test.sh` emploie déjà : rie
 | craft-lab | jeu 2D multijoueur | relais avec tout le `.env`, `?token=` | [FEUILLE_DE_ROUTE.md](deploiement/craft-lab/FEUILLE_DE_ROUTE.md) · historique : [to_do_craft_lab.md](deploiement/craft-lab/to_do_craft_lab.md) |
 | peripheriques | droits caméra et micro | — | [FEUILLE_DE_ROUTE.md](deploiement/peripheriques/FEUILLE_DE_ROUTE.md) |
 | restauration | restaurant, commande publique | gestion des comptes du realm (U4), `./backend:/app` | [FEUILLE_DE_ROUTE.md](deploiement/restauration/FEUILLE_DE_ROUTE.md) |
-| robot-lab | robots de navigation IA | pivot vers code-server (U1), engine avec tout le `.env` | [FEUILLE_DE_ROUTE.md](deploiement/robot-lab/FEUILLE_DE_ROUTE.md) |
+| robot-lab | robots de navigation IA | — (U1 et engine réglés ; IA par Modal depuis le 2026-12-12) | [FEUILLE_DE_ROUTE.md](deploiement/robot-lab/FEUILLE_DE_ROUTE.md) |
 | test-video | en fait le **didacticiel du cadriciel** | travail non commité (U5) | feuille de route réelle dans l'espace de travail `~/lab-work/sacha/test-video` (non modifiée ici) |
-| traitement-de-fichiers-compils | atelier de fichiers dans le navigateur | — | [FEUILLE_DE_ROUTE.md](deploiement/traitement-de-fichiers-compils/FEUILLE_DE_ROUTE.md) |
+| traitement-de-fichiers-compils | atelier de fichiers dans le navigateur | — (OCR par Modal depuis le 2026-12-12) | [FEUILLE_DE_ROUTE.md](deploiement/traitement-de-fichiers-compils/FEUILLE_DE_ROUTE.md) |
 | lab-admin | interface du lab | mot de passe renvoyé même quand l'email part, ports publiés | [FEUILLE_DE_ROUTE.md](lab-admin/FEUILLE_DE_ROUTE.md) |
 | storage | fichiers du lab (9 consommateurs) | `?token=` sur toutes les routes, API sans tests hors contenu | [FEUILLE_DE_ROUTE.md](storage/FEUILLE_DE_ROUTE.md) · analyse et décisions : [to_do_storage.md](storage/to_do_storage.md) |
 | oauth-hub | jetons OAuth des sites externes | — | [FEUILLE_DE_ROUTE.md](oauth-hub/FEUILLE_DE_ROUTE.md) |
-| app-builder | spécifications → projets | clés IA en `localStorage` | [FEUILLE_DE_ROUTE.md](app-builder/FEUILLE_DE_ROUTE.md) |
+| app-builder | spécifications → projets | — (coffre serveur ; IA Modal en plus des clés personnelles depuis le 2026-12-12) | [FEUILLE_DE_ROUTE.md](app-builder/FEUILLE_DE_ROUTE.md) |
 
 **Relu le 2026-11-08** (secteurs A et B de la nuit, preuves dans `chantiers/nuit-2026-11-08/rapports/`) :
 - la phrase « Fichiers créés ou complétés le 2026-10-31, non commités » est périmée : toutes les feuilles
@@ -692,7 +711,8 @@ n'a pas été modifié ; les points encore ouverts sont repris dans la feuille d
    - conciergerie : confidentialité entre co-propriétaires, `Remboursement.montant` ;
    - atelier-3d : verrou des jobs, laissé tel quel jusqu'ici ;
    - code-route : sessions abandonnées dans le bilan ;
-   - app-builder : coffre des clés IA ;
+   - ~~app-builder : coffre des clés IA~~ (coffre serveur en service ; l'IA des autres apps passe par Modal) ;
+   - modal-ia : D6, une clé d'app ouvre les autres apps Modal du même utilisateur (voir « Tests à mener ») ;
    - oauth-hub : GitHub App.
 7. lab-admin : cartes pgAdmin et phpLDAPadmin en IP LAN (point B5), libellés « éditeur » ou « espace ».
 
