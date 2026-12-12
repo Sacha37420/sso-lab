@@ -53,9 +53,17 @@ accepte, puis ferme le ticket en citant le commit.
   l'utilisateur qui l'a déclenchée et appelle avec `on_behalf_of` — jamais le compte d'un autre.
   **Jamais d'appel direct à un fournisseur** (paquets `anthropic`, `mistralai`, `openai`,
   `google-genai`…, ni leurs URL) et **jamais de champ, d'écran ni de variable de clé d'API d'IA** dans
-  l'app. Une erreur IA (`LabAIError`) se rend `{"code": "ai_<code>", "detail", "manage_url"?}` avec
-  son `status` — jamais une 500 ; le frontend affiche `detail` et, si `manage_url`, le lien
-  « Activer l'IA de cette application ».
+  l'app. **Une app neuve n'a pas d'IA** : le gabarit porte `backend/lab-ai.json.exemple`. Pour en
+  donner une : (a) renomme-le `backend/lab-ai.json` en gardant des modèles **réels du catalogue**
+  (`title` = nom lisible de l'app) ; (b) demande au superutilisateur la ligne `OAUTH_HUB_AI_APPS`
+  de l'app dans oauth-hub — sans elle, tout appel est refusé (403, `ai_not_allowed`) ; (c) côté code :
+  une erreur IA (`LabAIError`) se rend `Response(exc.as_dict(), status=exc.status)` — jamais une 500,
+  jamais un corps écrit à la main ; branche `path('ai-status/', lab_ai.status_view)` dans
+  `api/urls.py` (`GET /api/ai-status/`) ; côté frontend, copie `src/app/shared/lab-ai/` du gabarit
+  tel quel, place `<app-ai-status-banner />` en tête de chaque écran qui déclenche l'IA et
+  `<app-ai-error [error]="…" />` là où une erreur d'IA s'affiche. **Aucun libellé de lien en dur** :
+  le texte du lien est `manage_label`, rendu par le backend. `api/tests/test_lab_ai_identite.py`
+  vérifie que `lab_ai.py` et `enregistrer_ia.py` sont restés identiques au gabarit.
 - **Base de données** : uniquement celle que désigne `.env` (`DB_NAME`, `DB_USER`, `DB_SCHEMA`).
   Ne les change pas ; tu n'as accès à aucune autre.
 - **Interface : identité « Foyer ».** Aucune couleur en dur (tokens CSS de `src/styles.scss`),

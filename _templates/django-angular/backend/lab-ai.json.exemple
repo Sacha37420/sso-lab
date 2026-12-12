@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "provider": "modal",
+  "title": "Mon application",
+  "services": [
+    {"name": "chat", "kind": "chat", "model": "qwen3-4b-instruct"}
+  ]
+}

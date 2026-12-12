@@ -70,7 +70,7 @@ contrôle de sécurité.
   les consomment (`storage` a neuf consommateurs).
 - **N'ajoute aucune IA hors du client commun** (§ 5) : ni appel direct à un fournisseur, ni paquet
   `anthropic`/`mistralai`/`openai`/`google-genai`, ni champ ou coffre de clé d'IA ; ne modifie pas
-  `api/lab_ai.py`. Ne réintroduis rien de ce que le chantier « modal-ia » a retiré (assistant
+  `api/lab_ai.py`, `enregistrer_ia.py` ni `src/app/shared/lab-ai/` (copies du gabarit). Ne réintroduis rien de ce que le chantier « modal-ia » a retiré (assistant
   « deepsearch » de `code-route`, coffres de clés d'IA des apps). Seule exception : `app-builder`
   garde son coffre de clés (Claude, Mistral, Albert), à côté de Modal.
 
@@ -148,9 +148,14 @@ d'elles est un constat.
   (services `chat`/`ocr`/`image`, modèles du catalogue d'oauth-hub). Chaque utilisateur paie avec son
   propre compte Modal, activé dans oauth-hub : requête ⇒ jeton de l'utilisateur ; tâche de fond ⇒
   `on_behalf_of` = `sub` de l'utilisateur qui l'a déclenchée, mémorisé au lancement (jamais celui d'un
-  autre). Erreur IA ⇒ `{"code": "ai_<code>", "detail", "manage_url"?}` avec le `status` de
-  `LabAIError`, jamais 500. Un appel direct à un fournisseur ou un champ de clé d'IA (hors
-  `app-builder`) est un constat.
+  autre). Erreur IA ⇒ `Response(exc.as_dict(), status=exc.status)`, jamais 500 ni corps écrit à la
+  main ; état pour l'utilisateur : `GET /api/ai-status/` (`lab_ai.status_view`) ; frontend : les
+  composants copiés du gabarit `src/app/shared/lab-ai/` (`<app-ai-status-banner />` en tête de chaque
+  écran d'IA, `<app-ai-error>`), lien = `manage_label` → `manage_url`, **aucun libellé de lien en
+  dur**. Une app sans IA n'a que `backend/lab-ai.json.exemple` ; lui en donner une demande de le
+  renommer avec un modèle réel du catalogue **et** la ligne `OAUTH_HUB_AI_APPS` posée par le
+  superutilisateur (sinon 403) — à signaler dans le rapport, jamais à contourner. Un appel direct à
+  un fournisseur ou un champ de clé d'IA (hors `app-builder`) est un constat.
 - **Clés d'API des utilisateurs (services tiers) : coffre serveur** (`VAULT_ENCRYPTION_KEY`, `EncryptedTextField`),
   plus rien en `localStorage` ; une réponse d'API ne rend que `…_configured`, jamais la clé. Ne
   jamais régénérer `VAULT_ENCRYPTION_KEY` ni `OAUTH_HUB_ENCRYPTION_KEY`.
