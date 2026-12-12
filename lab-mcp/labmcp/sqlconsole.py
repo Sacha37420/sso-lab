@@ -24,6 +24,7 @@ from .registry import Registry, valid_uid
 
 MAX_QUERY = 100_000
 MAX_CELL = 10_000
+SQL_ERROR_FIXED = "Erreur de la base sans message du serveur (connexion interrompue ?)."
 SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
 
@@ -98,8 +99,10 @@ def run(cfg: Config, registry: Registry, app: str, query: str) -> dict:
                     f"-c search_path={where['schema']},public",
         )
     except psycopg.Error as exc:
-        raise LabError("upstream", f"Connexion à la base {where['name']} impossible : {str(exc).strip()[:300]}",
-                       service="postgres") from None
+        # Message FIXE : le texte de psycopg nomme l'hôte et l'adresse interne du serveur (constat
+        # sso-lab#45). Seul le SQLSTATE (code normalisé, sans secret) est rendu, s'il existe.
+        raise LabError("upstream", f"Connexion à la base {where['name']} impossible.",
+                       service="postgres", sqlstate=getattr(exc, "sqlstate", None)) from None
     try:
         with conn, conn.cursor() as cur:
             try:
@@ -120,8 +123,11 @@ def run(cfg: Config, registry: Registry, app: str, query: str) -> dict:
                 raise LabError("sql_timeout",
                                f"Requête interrompue : délai de {cfg.sql_timeout_s} s dépassé.") from None
             except psycopg.Error as exc:
+                # Le message PRIMAIRE rendu par le serveur pour la requête du développeur (« syntax error
+                # at or near … ») est le but même d'une console. Sans lui (erreur côté client : connexion
+                # perdue…), jamais `str(exc)`, qui peut nommer l'hôte et l'adresse : un message fixe.
                 diag = getattr(exc, "diag", None)
-                message = (getattr(diag, "message_primary", None) or str(exc)).strip()
+                message = str(getattr(diag, "message_primary", None) or "").strip() or SQL_ERROR_FIXED
                 raise LabError("sql_error", message[:1000], sqlstate=getattr(exc, "sqlstate", None)) from None
     finally:
         conn.close()

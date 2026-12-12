@@ -215,7 +215,11 @@ comme à tout dev — **sauf pour un uid de `LAB_RELAIS_UIDS`** : `POST /project
 `403 forbidden` « Le relais ne crée pas de projet. » (contrôle par uid, quel que soit le client).
 `GET /jobs/<id>` : un délégué voit les jobs qu'il a lancés tant que le projet lui est délégué.
 Sauf `GET /me` et `POST /me/init`, toute route exige un dev initialisé : sinon `403 forbidden`
-(compte non éligible) ou `409 not_initialized`.
+(compte non éligible) ou `409 not_initialized`. **Éligible se relit à chaque appel, dans le jeton** :
+claim `groups` contenant `developers`, ou superutilisateur (`LAB_SUPERUSER`, jamais un groupe).
+L'inscription (`.devs`) ne suffit pas : un inscrit **retiré de `developers`** est refusé (`403
+forbidden`) dès son prochain jeton (constat sso-lab#45, chantier modal-ia). Un jeton d'espace
+(`labws_`) reste admis tant que l'espace vit : son ouverture l'a exigé, il meurt avec l'espace.
 
 ### 3.1 Identité et initialisation (G3, G11)
 
@@ -255,8 +259,9 @@ Les quatre profils d'I6 :
 | dev (`hassan`) | `"hassan"` | `false` | `true` | `null` | `false` avant `init`, `true` après |
 | admin non-dev (`e2e_member`) | `null` | `false` | `false` | `"invalid_uid"` | `false` |
 | ni l'un ni l'autre (hors `developers`) | son uid | `false` | `false` | `"not_in_developers"` | `false` |
+| inscrit puis retiré de `developers` | son uid | `false` | `false` | `"not_in_developers"` | `true` |
 
-`eligible` est déduit du jeton (claim `groups` + forme de l'uid) ; c'est `me/init` qui fait le
+`eligible` est déduit du jeton (claim `groups` + forme de l'uid ; le superutilisateur l'est toujours) ; c'est `me/init` qui fait le
 contrôle faisant foi dans l'annuaire. Le superutilisateur passe par `init` comme tout le monde.
 
 #### `POST /me/init` ✅ (refus, rappel) · 🟡 (première inscription réelle) — **synchrone** (quelques secondes), idempotente, sans corps
@@ -515,9 +520,12 @@ prend effet au prochain déploiement.
 - cellules : nombres, booléens, `null`, objets/tableaux JSON tels quels ; dates en ISO ; `numeric`
   en chaîne ; binaire en `\x…` ; texte tronqué à 10 000 caractères.
 
-Erreurs : `400 sql_error` `{"detail": "<message de PostgreSQL>", "sqlstate": "42501"}`,
+Erreurs : `400 sql_error` `{"detail": "<message primaire rendu par PostgreSQL pour la requête>",
+"sqlstate": "42501"}` — sans message du serveur (connexion perdue…), `detail` est une phrase fixe ;
 `400 sql_timeout`, `400 invalid` (requête vide), `503 unavailable` (le projet n'a pas de base par
-développeur — cas des apps historiques avant leur bascule), `502 upstream` (`service: "postgres"`).
+développeur — cas des apps historiques avant leur bascule), `502 upstream` (`service: "postgres"`,
+`detail` fixe « Connexion à la base <base> impossible. », `sqlstate` si le serveur en a rendu un).
+**Jamais le texte d'une exception psycopg** : il nomme l'hôte et l'adresse interne du serveur.
 
 ### 3.5 Tests, tickets, déploiement automatique (G10)
 
@@ -744,7 +752,8 @@ HTTP et WebSocket, hôte public transmis inchangé, contrôle d'accès sur chaqu
 ### 3.7 Ma base : mot de passe et pgAdmin (I9, v7)
 
 Trois routes « soi-même » : jamais de `?as=`, y compris pour le superutilisateur ; pas d'outil MCP
-correspondant. Appelant non initialisé (ou non éligible) : `403 not_initialized`.
+correspondant. Appelant non initialisé (ou non éligible, dont un inscrit retiré de `developers`) :
+`403 not_initialized`.
 
 #### `GET /me/database-password` ✅
 ```json
