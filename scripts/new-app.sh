@@ -455,6 +455,8 @@ _render_env_content() {
     echo "LAB_AI_SERVICE_CLIENT_ID="
     echo "LAB_AI_SERVICE_CLIENT_SECRET="
     echo "LAB_AI_KEYCLOAK_TOKEN_URL=http://keycloak:8080/realms/ssolab/protocol/openid-connect/token"
+    echo "LAB_AI_WAIT_S=55"
+    echo "LAB_AI_TIMEOUT_S=55"
     echo ""
   fi
   echo "# ── SSO Keycloak ─────────────────────────────────────────────────"
