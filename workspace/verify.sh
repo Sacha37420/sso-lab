@@ -692,6 +692,14 @@ else
   vrai "négatif — « open » avec l'agent claude dans une conversation ouverte : refusé (error open agent_inconnu, message vide)" '.claude_refuse.what == "open" and .claude_refuse.code == "agent_inconnu" and .claude_refuse.message == "" and .claude_refuse.erreurs == 1' '.claude_refuse'
   vrai "… et la conversation Vibe reste intacte : même conversation, même assistant, mode « ask », la suite répond" '.claude_refuse.meme and .claude_refuse.agent == "vibe" and .claude_refuse.mode == "ask" and .claude_refuse.items_gardes and .claude_refuse.fin == "end_turn" and (.claude_refuse.texte | contains("faux agent **vibe**"))' '.claude_refuse'
 fi
+# Constat « modal-ia » : l'agent change de mode DE LUI-MÊME, puis la conversation est reprise.
+RM="$(chat "$P-c" reprise-mode)"
+if [[ "$(jq -r '.apres_bascule' <<<"$RM")" == accept-edits && "$(jq -r '.apres_bascule2' <<<"$RM")" == accept-edits ]]; then
+  [[ "$(jq -r '.rattache.meme and .rattache.mode == "ask" and .rattache.erreurs == 0' <<<"$RM")" == true ]] \
+    && ok "reprise d'une conversation vivante (page rattachée) après que l'agent est passé seul en « accept-edits » : mode « ask » réimposé" || { ko "rattachement : mode strict non réimposé"; info "$RM"; }
+  [[ "$(jq -r '.charge.meme and .charge.mode == "ask" and .charge.erreurs == 0' <<<"$RM")" == true ]] \
+    && ok "… et reprise explicite (load) de la même conversation vivante : mode « ask » réimposé" || { ko "load : mode strict non réimposé"; info "$RM"; }
+else ko "scénario « bascule » du faux agent non joué"; info "$RM"; fi
 JA="$(dx "$P-c" cat /tmp/faux-agent/journal.log 2>/dev/null)"
 grep -q "^vibe env cwd=/work/demo-app LAB_APP=demo-app LAB_UID=carol jeton_mcp=present " <<<"$JA" \
   && ok "vu par l'agent : Vibe lancé dans /work/demo-app avec l'environnement de l'espace (jeton présent)" || { ko "environnement de l'agent inattendu"; info "$(grep ' env ' <<<"$JA")"; }

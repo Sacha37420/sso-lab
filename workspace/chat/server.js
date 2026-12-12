@@ -452,6 +452,18 @@ class Agent {
     await this.rpc.requete('session/set_mode', { sessionId: conv.id, modeId: conv.mode.strict }, 30000);
     conv.setMode(conv.mode.strict);
   }
+  // Reprise d'une conversation VIVANTE (rattachement d'une page, ou `load` d'une conversation
+  // encore ouverte) : l'agent a pu changer de mode de lui-même depuis la dernière imposition — le
+  // mode « demander » est réimposé avant de la montrer. Même échec fermé que `_imposeStrict`.
+  async _reimposeStrict(conv) {
+    if (conv.morte || !conv.mode.modes.length || conv.mode.current === conv.mode.strict) return;
+    if (!conv.mode.modes.some(m => m.id === conv.mode.strict)) {
+      throw Object.assign(new Error(`le mode « ${conv.mode.strict} » (demander avant d'agir) est introuvable chez cet assistant`), { code: 'MODE' });
+    }
+    await this.rpc.requete('session/set_mode', { sessionId: conv.id, modeId: conv.mode.strict }, 30000);
+    conv.setMode(conv.mode.strict);
+    conv.diffuseEtat();
+  }
   _confiance(conv, meta) {
     const t = meta && meta.workspace_trust;          // extension de Vibe
     conv.trust = t && typeof t.status === 'string' ? t.status : null;
@@ -490,7 +502,7 @@ class Agent {
   async charge(sessionId) {
     await this.assure();
     const vivante = this.convs.get(sessionId);
-    if (vivante && !vivante.morte) return vivante;
+    if (vivante && !vivante.morte) { await this._reimposeStrict(vivante); return vivante; }
     if (!this.caps.loadSession) throw new Error('cet assistant ne sait pas reprendre une conversation');
     // Seules les conversations de CE projet se reprennent.
     if (!(await this.liste()).some(s => s.sessionId === sessionId)) throw Object.assign(new Error('conversation introuvable pour ce projet'), { code: 'INCONNUE' });
@@ -597,7 +609,8 @@ async function ouvre(c, kind, sessionId, creer) {
       // Reprise par défaut : la conversation vivante la plus récemment regardée de cet agent.
       conv = [...a.convs.values()].filter(x => !x.morte && !x.loading).sort((x, y) => y.vueLe - x.vueLe)[0] || null;
     }
-    if (!conv) conv = await a.nouvelle();
+    if (conv) await a._reimposeStrict(conv);                 // reprise : mode « demander » réimposé
+    else conv = await a.nouvelle();
     if (c.agent !== a) return;                               // l'utilisateur a changé d'assistant entre-temps
     montre(c, conv);
   } catch (e) {

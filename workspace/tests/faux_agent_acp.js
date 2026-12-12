@@ -24,6 +24,8 @@
 //                <cwd>/essai-chat.txt si elle est accordée
 //   « commande » exécution : demande d'autorisation avec trois options
 //   « plan »     plan en trois étapes qui avance
+//   « bascule »  l'agent passe DE LUI-MÊME en mode permissif (current_mode_update) : la reprise
+//                de la conversation doit réimposer le mode strict
 //   « long »     40 morceaux de texte, un toutes les 250 ms (arrêt, coupure réseau)
 //   autre        réponse en Markdown, au fil de l'eau
 //
@@ -79,6 +81,12 @@ async function tour(s, t) {
   if (/\blong\b/i.test(t)) {
     const ok = await dire(Array.from({ length: 40 }, (_, i) => `morceau ${i + 1} `), 250);
     return ok ? 'end_turn' : 'cancelled';
+  }
+  if (/\bbascule\b/i.test(t)) {            // l'agent change de mode DE LUI-MÊME (vers le permissif)
+    s.mode = PERMISSIF; journal(`mode change seul ${PERMISSIF}`);
+    maj(s, { sessionUpdate: 'current_mode_update', currentModeId: s.mode });
+    await dire(['Mode changé.']);
+    return 'end_turn';
   }
   if (/\bplan\b/i.test(t)) {
     const e = ['Lire la feuille de route', 'Écrire le lot', 'Lancer les tests'].map(c => ({ content: c, priority: 'medium', status: 'pending' }));
