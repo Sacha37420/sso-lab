@@ -1102,5 +1102,133 @@ class T9_Campagne(Base):
                 self.assertIsNone(web("GET", "/relais", "zzroot")[1]["campaign_request"])
 
 
+# ═════════════════════════════════════════════════════════════════════════════
+class T10_ConstatsModalIaB(Base):
+    """Chantier « modal-ia », secteur B — constats sso-lab#45 : `developers` exigé à chaque appel ; console
+    SQL sans texte de psycopg. Tous les autres appelants inchangés (superutilisateur, relais, jetons d'espace)."""
+
+    FORBIDDEN = {"error": "forbidden", "detail": "Réservé aux développeurs du lab (membres du groupe « developers »)."}
+
+    def test_1_inscrit_retire_du_groupe_refuse(self):
+        """devtest est dans `.devs` mais son jeton ne porte plus `developers` : refusé partout, aux deux entrées."""
+        token = tok("devtest", groups=[])
+        self.assertEqual(web("GET", "/projects", token=token), (403, self.FORBIDDEN))
+        self.assertEqual(web("GET", "/projects/zzdel", token=token), (403, self.FORBIDDEN))
+        self.assertEqual(web("POST", "/projects/zzdel/sql", token=token, body={"query": "select 1"}),
+                         (403, self.FORBIDDEN))
+        status, body = web("GET", "/me/database-password", token=token)
+        self.assertEqual((status, body["error"]), (403, "not_initialized"))
+        status, me = web("GET", "/me", token=token)
+        self.assertEqual(status, 200, me)
+        self.assertEqual((me["eligible"], me["ineligible_reason"], me["initialized"]),
+                         (False, "not_in_developers", True))
+        mcp_token = tok("devtest", "lab-mcp", groups=[])
+        self.assertEqual(mcp("list_apps", token=mcp_token), (-1, self.FORBIDDEN))
+        # sans claim `groups` du tout : même refus
+        self.assertEqual(web("GET", "/projects", token=tok("devtest", groups=None))[0], 403)
+        # le même compte, de nouveau membre : rien n'a été retiré ailleurs
+        self.assertEqual(web("GET", "/projects", token=tok("devtest"))[0], 200)
+        self.assertTrue(web("GET", "/me", token=tok("devtest"))[1]["eligible"])
+
+    def test_2_superutilisateur_hors_groupe_admis(self):
+        """Le superutilisateur vient de LAB_SUPERUSER, jamais d'un groupe : admis même sans `developers`."""
+        token = tok("zzroot", groups=[])
+        self.assertEqual(web("GET", "/projects", token=token)[0], 200)
+        self.assertEqual(web("GET", "/delegations", token=token)[0], 200)
+        status, me = web("GET", "/me", token=token)
+        self.assertEqual((status, me["eligible"], me["is_superuser"]), (200, True, True))
+
+    def test_3_relais_delegue_et_jetons_d_espace_inchanges(self):
+        delegate()
+        relais = tok("relais", "lab-relais")
+        self.assertEqual(web("GET", "/projects/zzdel", token=relais)[0], 200)
+        self.assertEqual(mcp("status", {"app": "zzdel"}, token=tok("relais", "lab-relais"))[0], 200)
+        # relais retiré de `developers` : même règle que tout compte
+        self.assertEqual(web("GET", "/projects/zzdel", token=tok("relais", "lab-relais", groups=[])),
+                         (403, self.FORBIDDEN))
+        # jetons d'espace : du propriétaire et du délégué, toujours admis (`in_developers` posé à l'ouverture)
+        self.assertEqual(mcp("status", {"app": "zzdel"}, token=ws_token("devtest", "zzdel"))[0], 200)
+        self.assertEqual(mcp("status", {"app": "zzdel"}, token=ws_token("relais", "zzdel"))[0], 200)
+
+    def test_4_console_sql_sans_texte_de_psycopg(self):
+        import types
+        import psycopg
+        from labmcp import sqlconsole
+        secret_host = 'connection to server at "postgres" (172.18.0.5), port 5432 failed: FATAL'
+        where = {"host": "postgres", "name": "dev_devtest", "user": "dev_devtest", "schema": "zzdel",
+                 "per_dev": True}
+
+        class _Primaire(psycopg.errors.SyntaxError):
+            diag = types.SimpleNamespace(message_primary='syntax error at or near "selec"')
+
+        class _Cur:
+            def __init__(self, exc):
+                self.exc = exc
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, _q):
+                raise self.exc
+
+        class _Conn:
+            def __init__(self, exc):
+                self.exc = exc
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def cursor(self):
+                return _Cur(self.exc)
+
+            def close(self):
+                pass
+
+        saved = (sqlconsole.target, sqlconsole._password, psycopg.connect)
+        sqlconsole.target = lambda *_a: dict(where)
+        sqlconsole._password = lambda *_a: "mot-de-passe-de-test"
+        try:
+            def run():
+                try:
+                    sqlconsole.run(CFG, ENGINE.registry, "zzdel", "select 1")
+                except LabError as exc:
+                    return exc
+                raise AssertionError("aucune erreur")
+
+            # 1. connexion impossible, erreur côté client : message fixe, pas de sqlstate
+            def refuse(*_a, **_k):
+                raise psycopg.OperationalError(secret_host)
+            psycopg.connect = refuse
+            exc = run()
+            self.assertEqual(exc.body(), {"error": "upstream", "service": "postgres",
+                                          "detail": "Connexion à la base dev_devtest impossible."})
+            # 2. connexion refusée par le serveur : message fixe, SQLSTATE gardé
+            def refuse_pw(*_a, **_k):
+                raise psycopg.errors.InvalidPassword(secret_host)
+            psycopg.connect = refuse_pw
+            exc = run()
+            self.assertEqual((exc.code, exc.detail, exc.extra.get("sqlstate")),
+                             ("upstream", "Connexion à la base dev_devtest impossible.", "28P01"))
+            # 3. erreur pendant la requête SANS message du serveur : jamais str(exc)
+            psycopg.connect = lambda *_a, **_k: _Conn(psycopg.OperationalError(secret_host))
+            exc = run()
+            self.assertEqual(exc.body(), {"error": "sql_error", "detail": sqlconsole.SQL_ERROR_FIXED})
+            # 4. erreur de la requête AVEC message du serveur : le message primaire et le SQLSTATE restent
+            psycopg.connect = lambda *_a, **_k: _Conn(_Primaire("brut " + secret_host))
+            exc = run()
+            self.assertEqual(exc.body(), {"error": "sql_error", "sqlstate": "42601",
+                                          "detail": 'syntax error at or near "selec"'})
+            for e in (exc,):
+                self.assertNotIn("172.18", json.dumps(e.body()))
+        finally:
+            sqlconsole.target, sqlconsole._password, psycopg.connect = saved
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

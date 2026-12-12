@@ -226,9 +226,18 @@ class Engine:
         return LabError("upstream", str(exc), service="oauth-hub")
 
     # ── gardes ──────────────────────────────────────────────────────────────
+    @staticmethod
+    def _member(c: Caller) -> bool:
+        """Membre du lab À CET INSTANT : le claim `groups` du jeton porte `developers`, ou superutilisateur
+        (son rôle vient de LAB_SUPERUSER, jamais d'un groupe). L'inscription (`.devs`) ne suffit PAS : un
+        inscrit retiré du groupe perd l'accès à son prochain jeton (constat sso-lab#45). Un jeton d'espace
+        porte `in_developers=True` (son ouverture l'a déjà exigé, et il meurt avec l'espace) ; le relais
+        (`lab-relais`) lit le claim `groups` comme tout jeton Keycloak."""
+        return bool(c.uid) and (c.in_developers or c.is_superuser)
+
     def _dev(self, c: Caller) -> str:
-        """L'appelant doit être un dev initialisé ; rend son uid."""
-        if not c.uid or not (c.in_developers or c.initialized):
+        """L'appelant doit être un dev initialisé ET encore membre de `developers` ; rend son uid."""
+        if not self._member(c):
             raise LabError("forbidden", "Réservé aux développeurs du lab (membres du groupe « developers »).")
         if not c.initialized:
             raise LabError("not_initialized",
@@ -476,7 +485,7 @@ class Engine:
         reason = None
         if subject.uid is None:
             reason = "invalid_uid"
-        elif not (subject.in_developers or subject.initialized):
+        elif not self._member(subject):
             reason = "not_in_developers"
         out: dict = {
             "username": subject.username, "uid": subject.uid, "is_superuser": subject.is_superuser,
@@ -735,7 +744,7 @@ class Engine:
     # ── ma base : mot de passe, pgAdmin (I9) ─────────────────────────────────
     def _self_initialized(self, c: Caller) -> str:
         """Routes « soi-même » d'I9 : dev initialisé, avec sa connexion personnelle. 403 sinon (I9)."""
-        if not c.uid or not c.initialized or not c.token:
+        if not c.uid or not c.initialized or not c.token or not self._member(c):
             raise LabError("not_initialized", "Réservé à un développeur initialisé du lab, pour lui-même.", http=403)
         return c.uid
 
