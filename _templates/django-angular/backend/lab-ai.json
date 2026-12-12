@@ -1,7 +1,0 @@
-{
-  "version": 1,
-  "provider": "modal",
-  "services": [
-    {"name": "chat", "kind": "chat", "model": "__MODELE_DU_CATALOGUE__"}
-  ]
-}

@@ -110,8 +110,10 @@ LAB_AI_KEYCLOAK_TOKEN_URL = (
     config('LAB_AI_KEYCLOAK_TOKEN_URL', default='')
     or f"{KEYCLOAK_ISSUER_URI.rstrip('/')}/protocol/openid-connect/token"  # adresse interne
 )
-LAB_AI_WAIT_S = int(str(config('LAB_AI_WAIT_S', default='')).strip() or 90)
-LAB_AI_TIMEOUT_S = int(str(config('LAB_AI_TIMEOUT_S', default='')).strip() or 120)
+# Attente du démarrage à froid + délai d'un appel : 55 + 55 s, sous le `timeout = 120` de
+# gunicorn (gunicorn.conf.py). Ne pas les monter sans monter celui-ci.
+LAB_AI_WAIT_S = int(str(config('LAB_AI_WAIT_S', default='')).strip() or 55)
+LAB_AI_TIMEOUT_S = int(str(config('LAB_AI_TIMEOUT_S', default='')).strip() or 55)
 # Prefer building the public issuer from KEYCLOAK_PUBLIC_URL + KEYCLOAK_REALM
 # (so we don't introduce a separate KEYCLOAK_PUBLIC_ISSUER_URI variable).
 KEYCLOAK_PUBLIC_URL = config('KEYCLOAK_PUBLIC_URL', default=None)
