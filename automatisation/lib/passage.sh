@@ -574,6 +574,7 @@ racine_issue() {
   titre="Relecture planifiée $DATE — $TACHE : constats sur le dépôt racine"
   if url="$(AUTO_GH_TOKEN="$(< "$AUTO_TOKEN_GITHUB")" py racine-issue "$AUTO_GITHUB_API" "$depot" "$titre" "$corps" 2> "$AUTO_PRIV/racine.err")" && [[ -n "$url" ]]; then
     log "cible _racine : issue $url"
+    [[ -s "$AUTO_PRIV/racine.err" ]] && journal_fichier "$AUTO_PRIV/racine.err"   # ex. étiquette non posée
     etat "issues+=$url"; touch "$RUN_DIR/racine-issue"
   else
     journal_fichier "$AUTO_PRIV/racine.err"; log "⚠ issue du dépôt racine non ouverte"
@@ -654,6 +655,7 @@ alerte() {  # alerte ouvrir|fermer [motif]
   filtrer_fichier "$corps"
   if url="$(AUTO_GH_TOKEN="$(< "$AUTO_TOKEN_GITHUB")" py alerte "$AUTO_GITHUB_API" "$depot" "$action" "$corps" 2> "$AUTO_PRIV/alerte.err")"; then
     [[ -n "$url" ]] && log "alerte ($action) : $url"
+    [[ -s "$AUTO_PRIV/alerte.err" ]] && journal_fichier "$AUTO_PRIV/alerte.err"   # ex. commentaire refusé
     return 0
   fi
   journal_fichier "$AUTO_PRIV/alerte.err"; log "⚠ alerte ($action) non publiée"

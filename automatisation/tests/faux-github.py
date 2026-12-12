@@ -11,6 +11,9 @@ GET /repos/<o>/<r>/pulls : PR ouvertes lues dans <dossier>/ouvertes.json
 Issues : GET/POST /repos/<o>/<r>/issues, POST …/issues/<n>/comments, PATCH …/issues/<n> ;
 état dans <dossier>/issues.json, chaque appel ajouté à <dossier>/issues.jsonl ;
 <dossier>/issues-refus présent ⇒ 403 (jeton sans le droit « Issues »).
+<dossier>/commentaires-refus présent ⇒ 403 sur les seuls commentaires (cas réel de sso-lab#37).
+<dossier>/etiquettes-ignorees présent ⇒ étiquettes d'une création ignorées sans erreur (comme
+GitHub sans le droit de les poser) ; POST …/issues/<n>/labels : 403 si <dossier>/etiquettes-refus.
 """
 import http.server
 import json
@@ -65,12 +68,26 @@ class H(http.server.BaseHTTPRequestHandler):
             self._send(200, [i for i in l if i["repo"] == repo and i["state"] == "open"])
         elif methode == "POST" and len(parts) == 4:
             b = self._body()
+            labs = [] if os.path.exists(os.path.join(D, "etiquettes-ignorees")) else (b.get("labels") or [])
             i = {"repo": repo, "number": len(l) + 1, "title": b.get("title"), "state": "open",
-                 "html_url": f"https://github.example/{repo}/issues/{len(l) + 1}"}
+                 "html_url": f"https://github.example/{repo}/issues/{len(l) + 1}",
+                 "labels": [{"name": n} for n in labs]}
             l.append(i)
             self._issues_ecrire(l, {"action": "creer", "repo": repo, "title": b.get("title"), "body": b.get("body"),
-                                    "labels": b.get("labels")})
+                                    "labels": b.get("labels"), "labels_posees": labs})
             self._send(201, i)
+        elif methode == "POST" and len(parts) == 6 and parts[5] == "labels":
+            b = self._body()
+            if os.path.exists(os.path.join(D, "etiquettes-refus")):
+                return self._send(403, {"message": "Resource not accessible by personal access token"},
+                                  {"X-Accepted-GitHub-Permissions": "issues=write; pull_requests=write"}) or True
+            self._issues_ecrire(l, {"action": "etiqueter", "repo": repo, "number": int(parts[4]), "labels": b.get("labels")})
+            self._send(200, [{"name": n} for n in b.get("labels") or []])
+        elif methode == "POST" and len(parts) == 6 and parts[5] == "comments" \
+                and os.path.exists(os.path.join(D, "commentaires-refus")):
+            self._body()
+            self._send(403, {"message": "Resource not accessible by personal access token"},
+                       {"X-Accepted-GitHub-Permissions": "issues=write; pull_requests=write"})
         elif methode == "POST" and len(parts) == 6 and parts[5] == "comments":
             b = self._body()
             self._issues_ecrire(l, {"action": "commenter", "repo": repo, "number": int(parts[4]), "body": b.get("body")})
