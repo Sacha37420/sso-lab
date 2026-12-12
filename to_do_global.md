@@ -74,8 +74,11 @@ aucun appel réel n'a pu être fait (aucun compte Modal relié) :
       sur Starter, `billing summary` lu par la garde de dépense).
 - [ ] Un appel réel par type : chat (code-route ou robot-lab), OCR (tdfc), image (craft-lab), et
       depuis un espace (« Modal dans mon espace » de lab-admin, puis `lab-modal` / Vibe).
-- [ ] Ⓟ **D6** (RAPPORT.md) : sans RBAC chez Modal, un jeton de proxy vaut pour tout l'espace Modal
-      du titulaire — la clé d'une app ouvre les autres apps du même utilisateur. À accepter ou non.
+- [ ] **D6** (CONTRAT.md, RAPPORT.md) : prévenir les titulaires des huit clés d'IA effacées par les
+      migrations de purge (craft-lab 3, robot-lab 3, code-route 1, restauration 1), pour qu'ils les
+      révoquent chez le fournisseur.
+- [ ] Ⓟ Limite connue : sans RBAC chez Modal, un jeton de proxy vaut pour tout l'espace Modal du
+      titulaire — la clé d'une app ouvre les autres apps du même utilisateur. À accepter ou non.
 - [ ] Jeton GitHub à portée fine des nuits : vérifier qu'il a **Issues : write** (commentaire et
       étiquette refusés en 403 jusqu'au 2026-12-12 ; le journal de la prochaine nuit le dira).
 - [ ] craft-lab : une partie multijoueur, textures Phaser en jeu.
@@ -712,7 +715,7 @@ n'a pas été modifié ; les points encore ouverts sont repris dans la feuille d
    - atelier-3d : verrou des jobs, laissé tel quel jusqu'ici ;
    - code-route : sessions abandonnées dans le bilan ;
    - ~~app-builder : coffre des clés IA~~ (coffre serveur en service ; l'IA des autres apps passe par Modal) ;
-   - modal-ia : D6, une clé d'app ouvre les autres apps Modal du même utilisateur (voir « Tests à mener ») ;
+   - modal-ia : sans RBAC chez Modal, une clé d'app ouvre les autres apps Modal du même utilisateur (voir « Tests à mener ») ;
    - oauth-hub : GitHub App.
 7. lab-admin : cartes pgAdmin et phpLDAPadmin en IP LAN (point B5), libellés « éditeur » ou « espace ».
 
