@@ -307,7 +307,7 @@ printf '  hote:\n    image: nginx:alpine\n    network_mode: host\n' >> "$W/docke
 vd "network_mode: host" network_mode
 inj '    pid: host';                                  vd "pid: host" pid
 inj '    devices: ["/dev/sda:/dev/sda"]';             vd "devices" devices
-inj '    security_opt: ["seccomp:unconfined"]';       vd "security_opt" "clé"
+inj '    security_opt: ["seccomp:unconfined"]';       vd "security_opt seccomp:unconfined" security_opt
 mkapp mon-app mon-app developers
 sed -i 's|    env_file: .env|    env_file: ["../../../../.env"]|' "$W/docker-compose.yml"
 vd "env_file pointant ailleurs" env_file
