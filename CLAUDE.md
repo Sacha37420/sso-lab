@@ -247,7 +247,7 @@ la bascule » en fin de section). Contrat complet, interfaces et preuves : `chan
 - **Mode conception d'un espace** (2026-12-04) : `POST/DELETE /mcp/api/design/workspace {"spec_id"}`,
   ouvert depuis App Builder (« Concevoir avec Claude Code ») par la page lab-admin `/concevoir/<spec>`.
   Même `ws-<uid>`, étiquettes `lab.ws.mode=conception`/`lab.ws.spec`, montages exactement la maison
-  + tmpfs `/work/conception` et `/run/lab-conception` (0700), environnement `LAB_UID`, `LAB_WS_MODE`,
+  + tmpfs `/work/conception` et `/run/lab-conception` (0700) — et `/run/lab-modal` (0700, les deux modes, modal-ia), environnement `LAB_UID`, `LAB_WS_MODE`,
   `LAB_DESIGN_SPEC_ID`, `LAB_APP_BUILDER_MCP_URL` — ni projet, ni jeton du moteur, ni jeton GitHub.
   Ouvrir l'un des deux modes ferme l'autre ; un redémarrage du moteur ferme aussi les espaces en
   conception.
@@ -300,6 +300,8 @@ tests) est inchangé et l'essai n'y écrit rien. Contrat et rapports : `chantier
   http://VOTRE_IP_WAN:8080`, `DOMAIN=CHANGE_ME`…), et la connexion de l'essai partait vers elles
   (constaté sur `test-video`, 2026-10-15). Une valeur fictive restante fait refuser l'étape `env`.
 - **`dev` et tout nom en `dev-…` sont réservés** (`check-app-name.sh`, règle 8), pour tous.
+- **`security_opt` accepté par `validate_compose.py` pour `no-new-privileges` seulement** (2026-12-12,
+  exécuteur d'oauth-hub) ; `seccomp`/`apparmor`/`label` restent refusés (`[security_opt]`).
 - **Règle `[image]` ajoutée à `validate_compose.py`, pour tous les déploiements** : un service
   construit ne nomme son image que `<app>-…` — sinon un dépôt pouvait poser son code sous
   l'étiquette `storage-backend` ou celle du moteur.
@@ -1468,7 +1470,61 @@ L'écriture dans le coffre (déposer/modifier un `client_secret`) est réservée
   `SECRET_KEY` (`MultiFernet`, lecture seule) et une migration a tout rechiffré : faire tourner
   `SECRET_KEY` ne détruit plus rien. Une réponse d'API ne rend que `…_configured`, jamais la clé.
   **Ne jamais régénérer `VAULT_ENCRYPTION_KEY`** : comme `OAUTH_HUB_ENCRYPTION_KEY`, la perdre rend
-  les clés enregistrées illisibles.
+  les clés enregistrées illisibles. **Depuis le 2026-12-12 (chantier modal-ia), les coffres de clés
+  d'IA de `code-route`, `craft-lab`, `restauration`, `robot-lab`, `bilan-thermique` et
+  `traitement-de-fichiers-compils` sont purgés** (migrations) : ces apps passent par l'IA Modal de
+  chaque utilisateur (section suivante). `VAULT_ENCRYPTION_KEY` ne sert plus qu'aux secrets non-IA.
+
+### IA du lab — Modal, compte de chaque utilisateur (chantier `chantiers/modal-ia/`, 2026-12-12)
+
+Plus aucune app n'appelle directement un fournisseur d'IA avec une clé stockée chez elle (App Builder
+garde en plus Claude/Mistral/Albert à clé personnelle). **Chaque utilisateur paie avec son propre
+compte Modal** (offre Starter, 30 $/mois) : il dépose son jeton dans oauth-hub (« Mes clés »), active
+l'IA d'une app (« Mes IA »), et oauth-hub déploie dans **son** compte un environnement `lab-<app>`.
+Contrat (I1–I6, v6) : `chantiers/modal-ia/CONTRAT.md` ; mode d'emploi : `oauth-hub/README.md`.
+
+- **oauth-hub** : fournisseur générique `kind=static_keys` (aucun `if slug == 'modal'`), modèles
+  `UserCredential` (rattaché au `sub`, chiffré), `AppDefinition`, `Activation`, `KeyHandoff`. Le
+  jeton Modal ne vit qu'en base chiffrée et dans **l'exécuteur `oauth-hub-modal`** (en mémoire, le
+  temps d'un job, passé à la CLI `modal` par l'environnement seulement) : réseau interne partagé
+  avec le backend + pont de sortie à lui, ni `dev-net` ni `sso-net`, lecture seule, `cap_drop ALL`,
+  `no-new-privileges`, une variable (`OAUTH_HUB_RUNNER_KEY`). Catalogue fermé
+  (`oauth-hub/modal/catalogue.json`, L4 ou cpu, révisions épinglées) ; gabarits `chat`/`ocr`/`image`
+  à `min_containers=0`, `max_containers=1`, `scaledown_window=120`, **jamais `unauthenticated=True`**
+  (un `@app.server` exige le jeton de proxy par défaut). Garde de dépense : refus `budget_reached`
+  au-delà de `OAUTH_HUB_MODAL_CAP_USD` (28) ; la limite de dépense à 0 $ se règle **au tableau de
+  bord Modal** par l'utilisateur (aucune API).
+- **Qui obtient une clé** (`OAUTH_HUB_AI_APPS=<service_client>:<app>:<frontend_client>,…`, `.env`
+  d'oauth-hub) : le compte de service `<app>-admin` pour SON app au nom d'un utilisateur qui l'a
+  activée (`on_behalf_of=<sub>`, tâches de fond), ou l'utilisateur lui-même par le frontend de
+  l'app. Le frontend d'une app peut aussi `rotate` sa clé (v6), rien d'autre. Une nouvelle app à IA
+  = une ligne ici, sinon `enregistrer_ia` et la remise de clé prennent 403.
+- **Dans une app** : client commun `backend/api/lab_ai.py` (`chat`/`ocr`/`image`/`status`) et
+  commande `enregistrer_ia` (publie `backend/lab-ai.json`), **copiés à l'identique** du gabarit
+  (sha256 vérifiés par les tests) ; erreurs uniformes `{"code": "ai_<code>", "detail",
+  "manage_url"?}`, jamais 500 ; clé redemandée à chaque appel ; `allow_redirects=False`. `CMD` :
+  `migrate && { enregistrer_ia || true; } && exec gunicorn` — `migrate` en échec n'en démarre pas.
+  `LAB_AI_SERVICE_CLIENT_*` retombent sur `KEYCLOAK_ADMIN_CLIENT_*` : **ne jamais les déclarer vides**
+  (`python-decouple` : une ligne vide l'emporte sur `default=`). `LAB_AI_WAIT_S`+`LAB_AI_TIMEOUT_S`
+  doivent rester sous le `timeout` de gunicorn (120 s) : 55+55 dans les apps. `new-app.sh` pose tout
+  cela (compte de service vide, `--pkce`, lignes `LAB_AI_*`), `create-app-client.sh` recopie le
+  secret de `<app>-admin` si `LAB_AI_SERVICE_CLIENT_ID=` est déclaré.
+- **Dans un espace de travail** : lab-admin (« Modal dans mon espace », définition `lab-workspace`)
+  obtient la clé avec le jeton de l'utilisateur — **quatre chemins exacts** d'oauth-hub
+  (`tokenExactUrls()`), jamais un préfixe — puis **le navigateur** la remet à l'espace (`POST
+  /ws/<uid>/_chat/api/modal-key`, sans `Authorization`) ; rangée dans le tmpfs 0700 `/run/lab-modal`
+  posé par le moteur dans les deux modes ; Vibe la reçoit par l'environnement (`lab-modal` au
+  terminal). Claude n'est jamais branché sur Modal.
+- **restauration** (constats du chantier) : une commande publique n'est lisible qu'avec son jeton
+  (`X-Commande-Jeton`, empreinte seule en base) — les commandes antérieures au 2026-12-12 ne sont plus
+  consultables publiquement, voulu ; le robot fournisseur sort par un proxy local qui refuse toute
+  adresse privée après résolution (`api/egress.py`, portage de celui de robot-lab).
+- **`/code`** : le cookie d'oauth2-proxy est limité à `Path=/code/` (il partait vers toutes les apps
+  de l'origine) ; secret changé le même jour.
+- **Non éprouvé** (aucun compte Modal relié le jour du chantier) : un build réel (`Server.get_url()`
+  avant le premier conteneur, `proxy-tokens allow` sur Starter, `billing summary`), les modèles sur
+  L4, un appel réel par type. Sans RBAC, un jeton de proxy vaut pour tout l'espace Modal du
+  titulaire : la clé d'une app ouvre les autres apps du **même** utilisateur.
 
 ### Keycloak 26 (depuis le 2026-11-01)
 
