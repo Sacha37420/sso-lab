@@ -494,6 +494,32 @@ check "assemblage : surcharge en lien symbolique ignorée (texte du dépôt)" gr
 check "prompts --json en env -i : code 0" bash -c "test $rc = 0 && python3 -c 'import json;assert json.load(open(\"$OUT\"))[\"prompts\"]'"
 rm -rf "$ST/prompts"
 
+section "outils.py — alerte et issue du dépôt racine contre le faux GitHub (sso-lab#37, étiquette)"
+mkdir -p "$T/ghu"; FAUX_GH_TOKEN="$GHTOK" python3 -I "$TESTS/faux-github.py" "$T/ghu" & GHU=$!
+for _ in $(seq 1 50); do [[ -s "$T/ghu/port" ]] && break; sleep 0.1; done
+GHU_API="http://127.0.0.1:$(cat "$T/ghu/port")"; echo "corps d'essai" > "$T/ghu-corps"
+GHPY() { AUTO_GH_TOKEN="$GHTOK" python3 -I "$AUTO/lib/outils.py" "$@" > "$OUT" 2> "$T/err"; }
+derniere() { python3 -c 'import json,sys;l=[json.loads(x) for x in open(sys.argv[1])];print(json.dumps(l[-1]))' "$T/ghu/issues.jsonl"; }
+GHPY alerte "$GHU_API" essai/racine ouvrir "$T/ghu-corps"; rc=$?
+check "alerte ouvrir : issue créée" bash -c "test $rc = 0 && grep -q '/issues/1' '$OUT'"
+touch "$T/ghu/commentaires-refus"
+GHPY alerte "$GHU_API" essai/racine ouvrir "$T/ghu-corps"; rc=$?
+check "alerte ouvrir, commentaire refusé : code 1, droit demandé dit, sans jeton" bash -c "test $rc = 1 && grep -q 'HTTP 403' '$T/err' && grep -q 'droit demandé : issues=write' '$T/err' && ! grep -qF '$GHTOK' '$T/err'"
+GHPY alerte "$GHU_API" essai/racine fermer "$T/ghu-corps"; rc=$?
+check "alerte fermer, commentaire refusé : l'issue est fermée quand même (code 0, avertissement)" bash -c "test $rc = 0 && grep -q 'fermée quand même' '$T/err' && python3 -c 'import json;d=json.loads(\"\"\"$(derniere)\"\"\");assert d[\"action\"]==\"modifier\" and d[\"state\"]==\"closed\"'"
+rm -f "$T/ghu/commentaires-refus"
+GHPY alerte "$GHU_API" essai/racine fermer "$T/ghu-corps"; rc=$?
+check "alerte fermer sans issue ouverte : rien (code 0, sortie vide)" bash -c "test $rc = 0 && test ! -s '$OUT'"
+GHPY racine-issue "$GHU_API" essai/racine "Relecture planifiée — essai" "$T/ghu-corps"; rc=$?
+check "racine-issue : étiquette posée à la création, aucun appel en plus" bash -c "test $rc = 0 && ! grep -q etiqueter '$T/ghu/issues.jsonl' && test ! -s '$T/err'"
+touch "$T/ghu/etiquettes-ignorees"
+GHPY racine-issue "$GHU_API" essai/racine "Relecture planifiée — essai 2" "$T/ghu-corps"; rc=$?
+check "racine-issue : étiquette ignorée par GitHub ⇒ posée à part" bash -c "test $rc = 0 && python3 -c 'import json;d=json.loads(\"\"\"$(derniere)\"\"\");assert d[\"action\"]==\"etiqueter\" and d[\"labels\"]==[\"relecture-planifiée\"]'"
+touch "$T/ghu/etiquettes-refus"
+GHPY racine-issue "$GHU_API" essai/racine "Relecture planifiée — essai 3" "$T/ghu-corps"; rc=$?
+check "racine-issue : étiquette refusée ⇒ issue ouverte (code 0, URL), refus et droit dits sur stderr" bash -c "test $rc = 0 && grep -q '/issues/' '$OUT' && grep -q 'étiquette « relecture-planifiée » non posée : HTTP 403' '$T/err' && grep -q 'droit demandé' '$T/err'"
+kill "$GHU" 2>/dev/null; wait "$GHU" 2>/dev/null
+
 [[ "$MODE" == unitaires ]] && { echo; echo "Résultat : $PASS ✔, $FAIL ✘"; (( FAIL == 0 )); exit $?; }
 
 # ══ Essais avec conteneurs ════════════════════════════════════════════════════

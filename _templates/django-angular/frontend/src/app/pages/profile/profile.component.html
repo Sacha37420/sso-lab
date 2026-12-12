@@ -11,7 +11,6 @@
         <dt>Utilisateur</dt>  <dd>{{ me()!.username }}</dd>
         <dt>E-mail</dt>       <dd>{{ me()!.email }}</dd>
         <dt>Nom affiché</dt>  <dd>{{ me()!.display_name || '—' }}</dd>
-        <dt>Département</dt>  <dd>{{ me()!.department?.name ?? '—' }}</dd>
         <dt>Inscrit le</dt>   <dd>{{ me()!.registered_at | date:'dd/MM/yyyy HH:mm' }}</dd>
       </dl>
 

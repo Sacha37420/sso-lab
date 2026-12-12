@@ -14,10 +14,12 @@ elle produit un plan dans le rapport. Aucune modification dans `/work`.
 - `/work/dev/CLAUDE.md` décrit déjà des motifs répétés d'app en app : `storage_client.py` (au moins
   cinq variantes : avec compte de service, avec jeton transmis, lecture anonyme républiée),
   `keycloak_admin.py`, `api/authentication.py` copié dans chaque app, `EncryptedTextField` et coffre
-  `VAULT_ENCRYPTION_KEY` (quatre apps), récupération d'URL externe protégée contre les adresses
+  `VAULT_ENCRYPTION_KEY` (là où il reste), récupération d'URL externe protégée contre les adresses
   internes (`ical_fetch` de `conciergerie`), neutralisation de contenu actif (`storage`), comptes
-  d'envoi d'email, appels aux fournisseurs d'IA (clés des utilisateurs : `code-route`, `craft-lab`,
-  `restauration`, `robot-lab`).
+  d'envoi d'email.
+- **L'IA est déjà mutualisée** (chantier « modal-ia ») : oauth-hub remet à chaque app la clé Modal de
+  l'utilisateur, et `api/lab_ai.py` est le client commun, copié à l'identique. Ne le repropose pas ;
+  une copie de `lab_ai.py` qui diverge du gabarit, ou un appel direct à un fournisseur, est un constat.
 - Les apps ne sont pas montées. Leurs dépôts sont listés dans `/work/dev/.gitmodules` ; ceux qui
   sont publics se clonent pour lecture **dans `/tmp` seulement** :
   `GIT_TERMINAL_PROMPT=0 timeout 120 git clone --depth 1 <url> /tmp/comparaison/<app>`.

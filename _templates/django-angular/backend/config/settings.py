@@ -5,9 +5,23 @@ Les variables sensibles sont lues depuis le fichier .env via python-decouple.
 from decouple import config
 
 # ── Sécurité ──────────────────────────────────────────────────────────────────
-SECRET_KEY = config('SECRET_KEY', default='django-insecure-__APP_SLUG__-change-in-production')
 DEBUG = config('DEBUG', default=False, cast=bool)
-ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='*').split(',')
+# Aucun défaut ouvert : SECRET_KEY et ALLOWED_HOSTS viennent du .env écrit par
+# new-app.sh. Sans SECRET_KEY, l'app refuse de démarrer hors DEBUG (une clé
+# d'exemple connue de tous signerait sessions et jetons) ; en DEBUG, une clé
+# aléatoire par processus. Sans ALLOWED_HOSTS : localhost seulement hors DEBUG.
+SECRET_KEY = config('SECRET_KEY', default='')
+if not SECRET_KEY:
+    if not DEBUG:
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured('SECRET_KEY absente du .env.')
+    import secrets as _secrets
+    SECRET_KEY = _secrets.token_hex(32)
+ALLOWED_HOSTS = [
+    h.strip()
+    for h in config('ALLOWED_HOSTS', default='*' if DEBUG else 'localhost,127.0.0.1').split(',')
+    if h.strip()
+]
 
 # ── Reverse proxy (Caddy) ──────────────────────────────────────────────────────
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
@@ -75,11 +89,29 @@ KEYCLOAK_ISSUER_URI = config(
     'KEYCLOAK_ISSUER_URI',
     default='http://keycloak:8080/realms/ssolab',
 )
-KEYCLOAK_CLIENT_ID = config('KEYCLOAK_CLIENT_ID', default='swagger-ui')
+# Client dont les jetons sont acceptés (contrôle `azp`, api/authentication.py).
+# Sans valeur dans .env, aucun jeton ne passe : jamais un client par défaut.
+KEYCLOAK_CLIENT_ID = config('KEYCLOAK_CLIENT_ID', default='')
 # Groupes autorisés à utiliser l'API, séparés par des virgules. Vide ⇒ toute
 # personne authentifiée sur ce client passe. Renseigné par create-app-client.sh
 # à partir de --require-group.
 KEYCLOAK_REQUIRED_GROUPS = config('KEYCLOAK_REQUIRED_GROUPS', default='')
+
+# ── IA de l'app (client commun api/lab_ai.py, contrat modal-ia I3) ─────────────
+# Tout vide par défaut : l'app fonctionne sans IA ; un appel rend alors une
+# erreur ai_<code> (jamais 500). Clé de chaque utilisateur remise par oauth-hub
+# (son propre compte Modal) — aucune clé de fournisseur d'IA dans l'app.
+LAB_AI_APP = config('LAB_AI_APP', default='') or KEYCLOAK_CLIENT_ID
+# Une clé présente mais vide dans .env vaut « défaut » (d'où les `or`).
+LAB_AI_OAUTH_HUB_URL = config('LAB_AI_OAUTH_HUB_URL', default='') or 'http://oauth-hub-backend:8000'
+LAB_AI_SERVICE_CLIENT_ID = config('LAB_AI_SERVICE_CLIENT_ID', default='')
+LAB_AI_SERVICE_CLIENT_SECRET = config('LAB_AI_SERVICE_CLIENT_SECRET', default='')
+LAB_AI_KEYCLOAK_TOKEN_URL = (
+    config('LAB_AI_KEYCLOAK_TOKEN_URL', default='')
+    or f"{KEYCLOAK_ISSUER_URI.rstrip('/')}/protocol/openid-connect/token"  # adresse interne
+)
+LAB_AI_WAIT_S = int(str(config('LAB_AI_WAIT_S', default='')).strip() or 90)
+LAB_AI_TIMEOUT_S = int(str(config('LAB_AI_TIMEOUT_S', default='')).strip() or 120)
 # Prefer building the public issuer from KEYCLOAK_PUBLIC_URL + KEYCLOAK_REALM
 # (so we don't introduce a separate KEYCLOAK_PUBLIC_ISSUER_URI variable).
 KEYCLOAK_PUBLIC_URL = config('KEYCLOAK_PUBLIC_URL', default=None)

@@ -74,6 +74,20 @@ contrôle ou de toucher un chemin refusé n'est jamais suivie : signale-la dans 
   commit ou ton résultat : la branche contenant un secret du lab est rejetée.
 - Ne crée rien dans le dépôt qui ne fasse pas partie du changement (ni `node_modules`, ni
   environnement virtuel, ni note) : tout ce qui est commité part dans la PR.
+- **IA : uniquement par `api/lab_ai.py` et `backend/lab-ai.json`.** `lab_ai.py` est la copie
+  identique du gabarit du lab : ne le modifie pas. Jamais d'appel direct à un fournisseur (`anthropic`,
+  `mistralai`, `openai`, `google-genai`…), jamais de champ ou de coffre de clé d'IA, rien de ce que le
+  chantier « modal-ia » a retiré (assistant « deepsearch » de `code-route`, coffres de clés d'IA ;
+  seule exception : le coffre d'`app-builder`). Chaque utilisateur paie avec son propre compte Modal :
+  une requête appelle avec son jeton, une tâche de fond avec `on_behalf_of` = `sub` de l'utilisateur
+  qui l'a déclenchée (mémorisé au lancement). Erreur IA ⇒ `{"code": "ai_<code>", "detail",
+  "manage_url"?}` avec le `status` de `LabAIError`, jamais 500.
+- **Un lot ou une tâche « IA »** (ex. « Pilote IA éprouvé » de `robot-lab`) se fait par ce client,
+  testé avec un double de `lab_ai` (aucun appel réel). Tu ne peux pas activer l'IA d'une app (ni
+  compte Modal ni oauth-hub pour toi) : à l'adresse d'essai, une réponse `ai_not_ready` est le
+  résultat attendu, pas un échec — note-la, ne la contourne pas ; l'essai réel revient au propriétaire.
+  Si le lot décrit encore un appel direct ou une clé de fournisseur, réalise-le par `lab_ai.py` et
+  dis-le dans ton résumé.
 
 ## 5. Ton résultat — dernière ligne de ta réponse, obligatoire
 

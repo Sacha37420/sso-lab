@@ -76,7 +76,8 @@ class KeycloakJWTAuthentication(BaseAuthentication):
         # tout compte — y compris un compte auto-inscrit — pourrait s'en servir
         # pour appeler cette API. On vérifie 'azp' plutôt que 'aud' car Keycloak
         # ne place pas le clientId dans 'aud' sans mapper d'audience dédié.
-        if claims.get('azp') != settings.KEYCLOAK_CLIENT_ID:
+        # KEYCLOAK_CLIENT_ID vide (clé absente du .env) : aucun jeton n'est accepté.
+        if not settings.KEYCLOAK_CLIENT_ID or claims.get('azp') != settings.KEYCLOAK_CLIENT_ID:
             raise AuthenticationFailed(
                 "Ce token a été émis pour un autre client que "
                 f"'{settings.KEYCLOAK_CLIENT_ID}'."

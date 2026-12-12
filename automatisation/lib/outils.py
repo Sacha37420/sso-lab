@@ -729,37 +729,54 @@ def cmd_pr_nuit(args: list[str]) -> None:
 ALERTE_TITRE = "Relectures de nuit : panne"
 
 
+def gh_refus(quoi: str, code, h, b) -> str:
+    """Message d'un refus GitHub, sans jeton : code, message de GitHub (texte fixe de l'API) et droit
+    demandé par l'API pour un jeton à portée fine (en-tête X-Accepted-GitHub-Permissions) — c'est ce
+    qui dit, au journal, quel droit manque au jeton."""
+    msg = (b.get("message") or "") if isinstance(b, dict) else ""
+    msg = re.sub(r"[^\w .,:;'()/-]", "", str(msg))[:120]
+    droit = next((v for k, v in (h or {}).items() if str(k).lower() == "x-accepted-github-permissions"), "")
+    droit = re.sub(r"[^\w=;, -]", "", str(droit))[:120]
+    return f"{quoi} : HTTP {code}" + (f" ({msg})" if msg else "") + (f" — droit demandé : {droit}" if droit else "")
+
+
 def cmd_alerte(args: list[str]) -> None:
     """alerte <api> <propriétaire/dépôt> ouvrir|fermer <fichier corps>
     Canal d'alerte indépendant du SMTP : une issue GitHub unique, au titre fixe.
     ouvrir : commentaire sur l'issue ouverte, ou création ; fermer : commentaire puis fermeture
     si elle est ouverte, rien sinon. → URL de l'issue (vide si rien à fermer) ; code 1 et message
-    sans jeton sinon (droit « Issues » absent du jeton, réseau…)."""
+    sans jeton sinon (droit « Issues » absent du jeton, réseau…).
+    fermer : un commentaire refusé ne l'empêche pas de fermer (avertissement sur stderr, code 0 si
+    la fermeture passe) — sinon une alerte reste ouverte pour toujours (sso-lab#37, 403 sur le
+    commentaire chaque nuit du 06/12 au 12/12)."""
     api, repo, action, corps_f = args
     if action not in ("ouvrir", "fermer"):
         die("action inconnue", 2)
     corps = lire_sur(corps_f, 1 << 20).decode("utf-8", "replace")[:60000]
     try:
-        code, _, b = gh_requete(api, "GET", f"/repos/{repo}/issues?state=open&per_page=100", timeout=20)
+        code, h, b = gh_requete(api, "GET", f"/repos/{repo}/issues?state=open&per_page=100", timeout=20)
         if code != 200 or not isinstance(b, list):
-            die(f"issues de {repo} : HTTP {code}")
+            die(gh_refus(f"issues de {repo}", code, h, b))
         num = next((i.get("number") for i in b if isinstance(i, dict) and i.get("title") == ALERTE_TITRE
                     and "pull_request" not in i), None)
         if num is None and action == "fermer":
             return
         if num is None:
-            code, _, b = gh_requete(api, "POST", f"/repos/{repo}/issues", {"title": ALERTE_TITRE, "body": corps})
+            code, h, b = gh_requete(api, "POST", f"/repos/{repo}/issues", {"title": ALERTE_TITRE, "body": corps})
             if code != 201 or not isinstance(b, dict):
-                die(f"création de l'issue d'alerte : HTTP {code}")
+                die(gh_refus("création de l'issue d'alerte", code, h, b))
             print(b.get("html_url", ""))
             return
-        code, _, b = gh_requete(api, "POST", f"/repos/{repo}/issues/{num}/comments", {"body": corps})
+        code, h, b = gh_requete(api, "POST", f"/repos/{repo}/issues/{num}/comments", {"body": corps})
         if code != 201:
-            die(f"commentaire sur l'issue d'alerte : HTTP {code}")
+            if action != "fermer":
+                die(gh_refus("commentaire sur l'issue d'alerte", code, h, b))
+            print("outils : " + gh_refus("commentaire sur l'issue d'alerte (fermée quand même)", code, h, b),
+                  file=sys.stderr)
         if action == "fermer":
-            code, _, b2 = gh_requete(api, "PATCH", f"/repos/{repo}/issues/{num}", {"state": "closed"})
+            code, h, b2 = gh_requete(api, "PATCH", f"/repos/{repo}/issues/{num}", {"state": "closed"})
             if code != 200:
-                die(f"fermeture de l'issue d'alerte : HTTP {code}")
+                die(gh_refus("fermeture de l'issue d'alerte", code, h, b2))
         print(f"https://github.com/{repo}/issues/{num}")
     except (OSError, RuntimeError) as e:
         die(f"alerte impossible : {type(e).__name__}")
@@ -1538,10 +1555,19 @@ def cmd_racine_issue(args: list[str]) -> None:
             gh_requete(api, "POST", f"/repos/{repo}/labels",
                        {"name": lab, "color": "c5def5", "description": "Constats d'une relecture planifiée (automatisation/)"},
                        timeout=20)
-        code, _, b = gh_requete(api, "POST", f"/repos/{repo}/issues", {"title": titre, "body": corps, "labels": [lab]})
+        code, h, b = gh_requete(api, "POST", f"/repos/{repo}/issues", {"title": titre, "body": corps, "labels": [lab]})
         if code != 201 or not isinstance(b, dict):
-            die(f"issue du dépôt racine : HTTP {code}")
+            die(gh_refus("issue du dépôt racine", code, h, b))
         print(b.get("html_url", ""))
+        # GitHub ignore SANS ERREUR les étiquettes d'une création quand le jeton n'a pas le droit
+        # de les poser (sso-lab#45, #46 créées sans) : on vérifie la réponse, on la pose à part,
+        # et un refus est dit sur stderr (l'issue reste ouverte : code 0).
+        noms = {(x or {}).get("name") for x in (b.get("labels") or []) if isinstance(x, dict)}
+        if lab not in noms and b.get("number"):
+            c2, h2, b2 = gh_requete(api, "POST", f"/repos/{repo}/issues/{b['number']}/labels",
+                                    {"labels": [lab]}, timeout=20)
+            if c2 != 200:
+                print("outils : " + gh_refus(f"étiquette « {lab} » non posée", c2, h2, b2), file=sys.stderr)
     except (OSError, RuntimeError) as e:
         die(f"issue impossible : {type(e).__name__}")
 
