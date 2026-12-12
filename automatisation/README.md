@@ -102,7 +102,8 @@ Claude lui-même. Contrat : `chantiers/automatisation-ui/CONTRAT.md` (v3).
 - **Dépôt racine** (contrat v3, I8) — la cible `_racine` ne produit **jamais** de branche ni de PR :
   elle est en rapport seul, et en fin de passage (`fini` ou `refuse`, une fois par passage) une
   issue « Relecture planifiée <date> — <tache> : constats sur le dépôt racine » est ouverte sur le
-  dépôt racine, étiquette `relecture-planifiée` : constats de `_racine` (resume.json), section
+  dépôt racine, étiquette `relecture-planifiée` (vérifiée dans la réponse et posée à part si GitHub
+  l'a ignorée — il le fait sans erreur quand le jeton n'a pas ce droit) : constats de `_racine` (resume.json), section
   « Non corrigé — proposé » et lignes Ⓟ du rapport, diff proposé (60 000 caractères au plus),
   secrets filtrés. URL dans `etat.json` → `issues`. Un refus de GitHub est noté dans le détail du
   passage, jamais un échec. Pas d'issue pour un essai.
@@ -162,8 +163,11 @@ GitHub prévient (email de GitHub, application mobile) sans dépendre du SMTP du
 relecture, et aucun email pour le dire.
 - **ouverte** (ou commentée si elle l'est déjà) : jeton Claude refusé, dès 0 h ; passage encore
   non fini après le rattrapage ; passage fini dont l'email n'est pas parti ;
-- **fermée**, avec un commentaire, au premier passage fini dont le rapport est parti ;
-- jamais bloquante : un refus de GitHub (droit *Issues* absent du jeton) est noté au journal.
+- **fermée**, avec un commentaire, au premier passage fini dont le rapport est parti — fermée
+  même si le commentaire est refusé (jusqu'au 2026-12-12, un 403 sur le commentaire empêchait la
+  fermeture : #37 est restée ouverte du 06/12 au 12/12) ;
+- jamais bloquante : un refus de GitHub (droit *Issues* absent du jeton) est noté au journal, avec
+  le message de l'API et le droit demandé (`X-Accepted-GitHub-Permissions`), jamais le jeton.
   `verifier` ne peut pas prouver ce droit sans écrire (l'API rend les droits de l'utilisateur,
   pas ceux du jeton) : la première alerte réelle le prouve.
 
