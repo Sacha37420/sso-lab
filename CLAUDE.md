@@ -1466,14 +1466,15 @@ L'écriture dans le coffre (déposer/modifier un `client_secret`) est réservée
   avec `--prune-uris` par `app-preview.sh`.
 - **Clés d'API des utilisateurs : coffre serveur** (`VAULT_ENCRYPTION_KEY`, Fernet, dans le `.env`
   de l'app, générée par `install.sh`) — plus rien en `localStorage`. Les `EncryptedTextField`
-  (`code-route`, `craft-lab`, `restauration`, `robot-lab`) lisent encore l'ancienne clé dérivée de
+  (`restauration`, `carto-lab`, `arbre-genealogique` depuis le 2026-12-12) lisent encore l'ancienne clé dérivée de
   `SECRET_KEY` (`MultiFernet`, lecture seule) et une migration a tout rechiffré : faire tourner
   `SECRET_KEY` ne détruit plus rien. Une réponse d'API ne rend que `…_configured`, jamais la clé.
   **Ne jamais régénérer `VAULT_ENCRYPTION_KEY`** : comme `OAUTH_HUB_ENCRYPTION_KEY`, la perdre rend
   les clés enregistrées illisibles. **Depuis le 2026-12-12 (chantier modal-ia), les coffres de clés
   d'IA de `code-route`, `craft-lab`, `restauration`, `robot-lab`, `bilan-thermique` et
   `traitement-de-fichiers-compils` sont purgés** (migrations) : ces apps passent par l'IA Modal de
-  chaque utilisateur (section suivante). `VAULT_ENCRYPTION_KEY` ne sert plus qu'aux secrets non-IA.
+  chaque utilisateur (section suivante). `VAULT_ENCRYPTION_KEY` ne sert plus qu'aux secrets non-IA (restauration, carto-lab,
+  arbre-genealogique).
 
 ### IA du lab — Modal, compte de chaque utilisateur (chantier `chantiers/modal-ia/`, 2026-12-12)
 
@@ -1481,7 +1482,7 @@ Plus aucune app n'appelle directement un fournisseur d'IA avec une clé stockée
 garde en plus Claude/Mistral/Albert à clé personnelle). **Chaque utilisateur paie avec son propre
 compte Modal** (offre Starter, 30 $/mois) : il dépose son jeton dans oauth-hub (« Mes clés »), active
 l'IA d'une app (« Mes IA »), et oauth-hub déploie dans **son** compte un environnement `lab-<app>`.
-Contrat (I1–I6, v6) : `chantiers/modal-ia/CONTRAT.md` ; mode d'emploi : `oauth-hub/README.md`.
+Contrat (I1–I6, v7.1) : `chantiers/modal-ia/CONTRAT.md` ; mode d'emploi : `oauth-hub/README.md`.
 
 - **oauth-hub** : fournisseur générique `kind=static_keys` (aucun `if slug == 'modal'`), modèles
   `UserCredential` (rattaché au `sub`, chiffré), `AppDefinition`, `Activation`, `KeyHandoff`. Le
@@ -1492,8 +1493,12 @@ Contrat (I1–I6, v6) : `chantiers/modal-ia/CONTRAT.md` ; mode d'emploi : `oauth
   (`oauth-hub/modal/catalogue.json`, L4 ou cpu, révisions épinglées) ; gabarits `chat`/`ocr`/`image`
   à `min_containers=0`, `max_containers=1`, `scaledown_window=120`, **jamais `unauthenticated=True`**
   (un `@app.server` exige le jeton de proxy par défaut). Garde de dépense : refus `budget_reached`
-  au-delà de `OAUTH_HUB_MODAL_CAP_USD` (28) ; la limite de dépense à 0 $ se règle **au tableau de
-  bord Modal** par l'utilisateur (aucune API).
+  dès `OAUTH_HUB_MODAL_CAP_USD` (28) atteint — ni clé remise ni activation ; la limite de dépense se
+  règle **au tableau de bord Modal** par l'utilisateur (aucune API). « Mes clés » et « Mes IA » donnent
+  le pas-à-pas (compte, limite, jeton à durée limitée, activation), le coût par carte et une phrase par
+  code d'échec : **tout nouvel `error_code` de l'exécuteur doit avoir sa ligne dans
+  `frontend/src/app/pages/ia-textes.ts`**, sinon il s'affiche en message générique. Pendant un job sur
+  une activation prête, le 409 `not_ready` porte `state: "building"` (v7.1).
 - **Qui obtient une clé** (`OAUTH_HUB_AI_APPS=<service_client>:<app>:<frontend_client>,…`, `.env`
   d'oauth-hub) : le compte de service `<app>-admin` pour SON app au nom d'un utilisateur qui l'a
   activée (`on_behalf_of=<sub>`, tâches de fond), ou l'utilisateur lui-même par le frontend de
@@ -1501,12 +1506,21 @@ Contrat (I1–I6, v6) : `chantiers/modal-ia/CONTRAT.md` ; mode d'emploi : `oauth
   = une ligne ici, sinon `enregistrer_ia` et la remise de clé prennent 403.
 - **Dans une app** : client commun `backend/api/lab_ai.py` (`chat`/`ocr`/`image`/`status`) et
   commande `enregistrer_ia` (publie `backend/lab-ai.json`), **copiés à l'identique** du gabarit
-  (sha256 vérifiés par les tests) ; erreurs uniformes `{"code": "ai_<code>", "detail",
-  "manage_url"?}`, jamais 500 ; clé redemandée à chaque appel ; `allow_redirects=False`. `CMD` :
+  (sha256 vérifiés par `api/tests/test_lab_ai_identite.py` dans chaque app depuis le contrat v7) ;
+  erreurs uniformes par `LabAIError.as_dict()` — `{"code": "ai_<code>", "detail", "manage_url"?,
+  "manage_label"?, "state"?}`, phrase et lien choisis selon l'état de l'activation (en construction, en
+  échec, à mettre à jour, budget → « Mes clés ») —, jamais 500 ; `GET /api/ai-status/`
+  (`lab_ai.status_view`) et les composants `frontend/src/app/shared/lab-ai/` (bandeau d'état en tête de
+  chaque écran d'IA, `<app-ai-error>`), copiés à l'identique : **aucun libellé de lien écrit en dur**
+  côté frontend ; le gabarit n'a qu'un `lab-ai.json.exemple` (une app neuve n'enregistre rien tant
+  qu'elle ne l'a pas renommé, avec un modèle réel du catalogue) ; champ `title` facultatif (nom affiché
+  dans oauth-hub, hors empreinte de la définition : l'ajouter ne reconstruit rien) ; clé redemandée à chaque appel ; `allow_redirects=False`. `CMD` :
   `migrate && { enregistrer_ia || true; } && exec gunicorn` — `migrate` en échec n'en démarre pas.
-  `LAB_AI_SERVICE_CLIENT_*` retombent sur `KEYCLOAK_ADMIN_CLIENT_*` : **ne jamais les déclarer vides**
-  (`python-decouple` : une ligne vide l'emporte sur `default=`). `LAB_AI_WAIT_S`+`LAB_AI_TIMEOUT_S`
-  doivent rester sous le `timeout` de gunicorn (120 s) : 55+55 dans les apps. `new-app.sh` pose tout
+  Dans les apps existantes, `LAB_AI_SERVICE_CLIENT_*` retombent sur `KEYCLOAK_ADMIN_CLIENT_*` : **ne
+  jamais les y déclarer vides** (`python-decouple` : une ligne vide l'emporte sur `default=`) ; une app
+  neuve (`new-app.sh`) les déclare vides, `create-app-client.sh` les remplit. `LAB_AI_WAIT_S`+`LAB_AI_TIMEOUT_S`
+  doivent rester sous le `timeout` de gunicorn (120 s) : 55+55 (défauts du gabarit et lignes de
+  `new-app.sh` depuis le contrat v7). `new-app.sh` pose tout
   cela (compte de service vide, `--pkce`, lignes `LAB_AI_*`), `create-app-client.sh` recopie le
   secret de `<app>-admin` si `LAB_AI_SERVICE_CLIENT_ID=` est déclaré.
 - **Dans un espace de travail** : lab-admin (« Modal dans mon espace », définition `lab-workspace`)
@@ -1523,8 +1537,12 @@ Contrat (I1–I6, v6) : `chantiers/modal-ia/CONTRAT.md` ; mode d'emploi : `oauth
   de l'origine) ; secret changé le même jour.
 - **Non éprouvé** (aucun compte Modal relié le jour du chantier) : un build réel (`Server.get_url()`
   avant le premier conteneur, `proxy-tokens allow` sur Starter, `billing summary`), les modèles sur
-  L4, un appel réel par type. Sans RBAC, un jeton de proxy vaut pour tout l'espace Modal du
-  titulaire : la clé d'une app ouvre les autres apps du **même** utilisateur.
+  L4, un appel réel par type. Portée des jetons (doc Modal relue le 2026-12-12) : le **jeton de compte**
+  ne se restreint pas (seule sa durée se règle) — il agit sur tout l'espace Modal de l'utilisateur,
+  d'où le conseil d'un espace réservé au lab et d'un jeton à durée limitée ; la **clé de proxy** d'une
+  app est limitée à son environnement `lab-<app>` par `proxy-tokens allow` (RBAC annoncé sur toutes les
+  offres) — non éprouvé : si `allow` échoue sur Starter, le build échoue (`scope_failed`), aucune clé
+  n'est élargie en silence.
 
 ### Keycloak 26 (depuis le 2026-11-01)
 

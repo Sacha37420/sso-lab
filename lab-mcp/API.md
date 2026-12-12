@@ -712,7 +712,9 @@ même `--add-host` qu'en projet) :
 - étiquettes `lab.ws=<préfixe>`, `lab.ws.mode=conception`, `lab.ws.spec=<id>` — pas de `lab.ws.app` ;
 - montages, **exactement** : la maison → `/home/coder` ; `--tmpfs /work/conception`
   (`uid=1000,gid=1000,mode=0755`, 64 Mo, exécution permise) ; `--tmpfs /run/lab-conception`
-  (`uid=1000,gid=1000,mode=0700`, 1 Mo, `noexec`) — 1000:1000 est `coder` (`workspace/Dockerfile`) ;
+  (`uid=1000,gid=1000,mode=0700`, 1 Mo, `noexec`) ; `--tmpfs /run/lab-modal` (0700, 64 ko, `noexec` —
+  clé Modal remise par le navigateur, posé aussi en mode projet, chantier modal-ia) — 1000:1000 est
+  `coder` (`workspace/Dockerfile`) ;
 - environnement, **exactement** : `LAB_UID`, `LAB_WS_MODE=conception`, `LAB_DESIGN_SPEC_ID=<id>`,
   `LAB_APP_BUILDER_MCP_URL=https://<DOMAIN>/app-builder-api/api/mcp/`. Ni `LAB_MCP_TOKEN`, ni
   `LAB_MCP_URL`, ni `GH_TOKEN`, ni `LAB_APP`, ni identité git.

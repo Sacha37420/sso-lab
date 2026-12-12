@@ -63,7 +63,10 @@ test est fait, et coché dans la feuille de route de l'app.
 - [ ] Un appel Météo-France dans restauration. ~~Un appel IA réel dans code-route, craft-lab et
       robot-lab~~ : remplacé par les essais Modal ci-dessous.
 
-**Après le chantier « modal-ia » (2026-12-12, `chantiers/modal-ia/RAPPORT.md`)** — l'IA de
+**Après le chantier « modal-ia » (2026-12-12, `chantiers/modal-ia/RAPPORT.md`)** — amendement v7
+(le même jour, en service) : messages selon l'état de l'IA, bandeau d'état en tête de chaque écran
+d'IA, pas-à-pas d'oauth-hub (compte, limite, jeton à durée limitée, coût, échecs), noms lisibles ;
+reste à voir en vrai : le bandeau « en construction » et les messages d'échec, au premier build. — l'IA de
 code-route, craft-lab, restauration, robot-lab, bilan-thermique et tdfc passe par le compte Modal de
 chaque utilisateur, via oauth-hub ; leurs anciens coffres de clés d'IA sont purgés. Tout est déployé ;
 aucun appel réel n'a pu être fait (aucun compte Modal relié) :
@@ -77,8 +80,10 @@ aucun appel réel n'a pu être fait (aucun compte Modal relié) :
 - [ ] **D6** (CONTRAT.md, RAPPORT.md) : prévenir les titulaires des huit clés d'IA effacées par les
       migrations de purge (craft-lab 3, robot-lab 3, code-route 1, restauration 1), pour qu'ils les
       révoquent chez le fournisseur.
-- [ ] Ⓟ Limite connue : sans RBAC chez Modal, un jeton de proxy vaut pour tout l'espace Modal du
-      titulaire — la clé d'une app ouvre les autres apps du même utilisateur. À accepter ou non.
+- [ ] Portée à éprouver au premier build : la clé de proxy d'une app doit être limitée à son
+      environnement (`proxy-tokens allow`, RBAC annoncé sur toutes les offres Modal) ; si Modal le
+      refuse sur Starter, le build échoue en `scope_failed`. Le jeton de compte, lui, ne se restreint
+      pas : espace Modal réservé au lab et jeton à durée limitée conseillés.
 - [ ] Jeton GitHub à portée fine des nuits : vérifier qu'il a **Issues : write** (commentaire et
       étiquette refusés en 403 jusqu'au 2026-12-12 ; le journal de la prochaine nuit le dira).
 - [ ] craft-lab : une partie multijoueur, textures Phaser en jeu.
@@ -715,7 +720,7 @@ n'a pas été modifié ; les points encore ouverts sont repris dans la feuille d
    - atelier-3d : verrou des jobs, laissé tel quel jusqu'ici ;
    - code-route : sessions abandonnées dans le bilan ;
    - ~~app-builder : coffre des clés IA~~ (coffre serveur en service ; l'IA des autres apps passe par Modal) ;
-   - modal-ia : sans RBAC chez Modal, une clé d'app ouvre les autres apps Modal du même utilisateur (voir « Tests à mener ») ;
+   - modal-ia : portée réelle de `proxy-tokens allow` sur Starter, à éprouver au premier build (voir « Tests à mener ») ;
    - oauth-hub : GitHub App.
 7. lab-admin : cartes pgAdmin et phpLDAPadmin en IP LAN (point B5), libellés « éditeur » ou « espace ».
 
