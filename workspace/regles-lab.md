@@ -65,6 +65,18 @@ développeur. Ces règles s'imposent à toute IA comme à tout humain. Les règl
   `frontend/e2e/cloisonnement.spec.ts` tel quel : il est copiable sans adaptation, n'y mets rien
   de propre à l'app.
 - **Fichiers des utilisateurs : par l'API `storage`**, jamais dans un volume privé ni en base.
+- **IA (texte, OCR, images) : uniquement par `api/lab_ai.py` et `backend/lab-ai.json`.**
+  `api/lab_ai.py` est la copie **identique** du gabarit du lab : ne la modifie jamais (une nouvelle
+  version vient du gabarit). `backend/lab-ai.json` déclare les services (`chat`, `ocr`, `image`), chacun
+  avec un modèle **du catalogue d'oauth-hub** — rien d'autre. Chaque utilisateur active l'IA de l'app
+  pour lui-même, avec **son propre compte Modal** (oauth-hub, « Mes IA ») : c'est lui qui paie. Une
+  requête appelle avec le jeton de l'utilisateur ; une tâche de fond mémorise le `sub` de
+  l'utilisateur qui l'a déclenchée et appelle avec `on_behalf_of` — jamais le compte d'un autre.
+  **Jamais d'appel direct à un fournisseur** (paquets `anthropic`, `mistralai`, `openai`,
+  `google-genai`…, ni leurs URL) et **jamais de champ, d'écran ni de variable de clé d'API d'IA** dans
+  l'app. Une erreur IA (`LabAIError`) se rend `{"code": "ai_<code>", "detail", "manage_url"?}` avec
+  son `status` — jamais une 500 ; le frontend affiche `detail` et, si `manage_url`, le lien
+  « Activer l'IA de cette application ».
 - **Identité « Foyer »** : aucune couleur en dur (tokens CSS seulement), navigation verticale,
   rupture à 900 px, cibles tactiles d'au moins 44 px, polices auto-hébergées.
 - **Aucun secret dans le dépôt** : ni `.env`, ni jeton, ni mot de passe, ni clé. Une variable
@@ -80,7 +92,7 @@ elle dépend, demande ses réglages, puis la déploie. Règles complètes : `mod
 - **`lab-module.json`** (à la racine) décrit l'app. Tiens-le à jour dans le même commit que le code :
   chaque service du lab appelé va dans `requires.modules` (`storage` pour les fichiers, `oauth-hub`
   pour un jeton GitHub, `lab-media` pour un flux, avec `"interface": "1"`) ; une commande de
-  **l'hôte** exigée dans `requires.system` ; chaque réglage à demander (clé d'API…) dans `settings`
+  **l'hôte** exigée dans `requires.system` ; chaque réglage à demander (clé d'un service tiers — jamais une clé d'IA) dans `settings`
   avec une `question` claire — **jamais de valeur** dans ce fichier, jamais une clé gérée par le lab.
 - **Tout ce qui peut aller dans l'image Docker y va** (Dockerfile : paquets, données de référence,
   migrations et commandes de gestion au démarrage).

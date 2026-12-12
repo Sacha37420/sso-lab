@@ -53,7 +53,11 @@ finis entièrement la première (constats, corrections, sorties à jour) avant d
    avec `shell=True` ou argument utilisateur, `eval`/`exec`, `pickle`, `yaml.load` sans `SafeLoader`,
    `mark_safe`/`format_html` mal utilisés, XML sans `defusedxml`, expression régulière sur entrée
    utilisateur (ReDoS).
-9. **Coffre** : clés d'API d'utilisateur en clair en base, rendues par l'API, ou journalisées.
+9. **Coffre et IA** : clés d'API d'utilisateur en clair en base, rendues par l'API, ou journalisées.
+   IA (préambule § 5) : appel direct à un fournisseur ou champ de clé d'IA (hors `app-builder`),
+   `api/lab_ai.py` différent du gabarit, erreur IA rendue en 500 (`moyenne`) ; tâche de fond qui
+   appelle sans `on_behalf_of` de l'utilisateur déclencheur, ou avec le `sub` d'un autre (`haute` :
+   un compte paie pour un autre).
 10. **Annuaire** : toute route qui rend des comptes autres que l'appelant.
 11. Sérialiseurs appelés sans `request` (tâches, commandes) qui montreraient un champ masqué.
 

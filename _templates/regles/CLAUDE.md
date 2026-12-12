@@ -44,6 +44,18 @@ accepte, puis ferme le ticket en citant le commit.
 - **`frontend/e2e/cloisonnement.spec.ts` ne se modifie pas** et ne dépend d'aucun contenu de l'app.
   Pas d'autre fichier de test E2E.
 - **Fichiers des utilisateurs : par l'API `storage` du lab.** Pas de volume média, pas de blob en base.
+- **IA (texte, OCR, images) : uniquement par `api/lab_ai.py` et `backend/lab-ai.json`.**
+  `api/lab_ai.py` est la copie **identique** du gabarit du lab : ne la modifie jamais (une nouvelle
+  version vient du gabarit). `backend/lab-ai.json` déclare les services (`chat`, `ocr`, `image`), chacun
+  avec un modèle **du catalogue d'oauth-hub** — rien d'autre. Chaque utilisateur active l'IA de l'app
+  pour lui-même, avec **son propre compte Modal** (oauth-hub, « Mes IA ») : c'est lui qui paie. Une
+  requête appelle avec le jeton de l'utilisateur ; une tâche de fond mémorise le `sub` de
+  l'utilisateur qui l'a déclenchée et appelle avec `on_behalf_of` — jamais le compte d'un autre.
+  **Jamais d'appel direct à un fournisseur** (paquets `anthropic`, `mistralai`, `openai`,
+  `google-genai`…, ni leurs URL) et **jamais de champ, d'écran ni de variable de clé d'API d'IA** dans
+  l'app. Une erreur IA (`LabAIError`) se rend `{"code": "ai_<code>", "detail", "manage_url"?}` avec
+  son `status` — jamais une 500 ; le frontend affiche `detail` et, si `manage_url`, le lien
+  « Activer l'IA de cette application ».
 - **Base de données** : uniquement celle que désigne `.env` (`DB_NAME`, `DB_USER`, `DB_SCHEMA`).
   Ne les change pas ; tu n'as accès à aucune autre.
 - **Interface : identité « Foyer ».** Aucune couleur en dur (tokens CSS de `src/styles.scss`),
@@ -66,7 +78,7 @@ elle dépend, demande ses réglages, puis la déploie. Règles complètes : `mod
 - **`lab-module.json`** (à la racine) décrit l'app. Tiens-le à jour dans le même commit que le code :
   chaque service du lab appelé va dans `requires.modules` (`storage` pour les fichiers, `oauth-hub`
   pour un jeton GitHub, `lab-media` pour un flux, avec `"interface": "1"`) ; une commande de
-  **l'hôte** exigée dans `requires.system` ; chaque réglage à demander (clé d'API…) dans `settings`
+  **l'hôte** exigée dans `requires.system` ; chaque réglage à demander (clé d'un service tiers — jamais une clé d'IA) dans `settings`
   avec une `question` claire — **jamais de valeur** dans ce fichier, jamais une clé gérée par le lab.
 - **Tout ce qui peut aller dans l'image Docker y va** (Dockerfile : paquets, données de référence,
   migrations et commandes de gestion au démarrage).
@@ -89,8 +101,9 @@ elle dépend, demande ses réglages, puis la déploie. Règles complètes : `mod
   rends un message fixe.
 - **Un sérialiseur appelé sans `request`** dans son contexte ne sait pas qui lit : un champ réservé
   au propriétaire y est masqué par défaut.
-- **Une clé d'API d'un utilisateur** se garde chiffrée côté serveur, jamais dans `localStorage` ;
-  une réponse d'API dit seulement si elle est réglée, jamais sa valeur.
+- **Une clé d'API d'un utilisateur** (service tiers ; jamais une clé d'IA, voir plus haut) se garde
+  chiffrée côté serveur, jamais dans `localStorage` ; une réponse d'API dit seulement si elle est
+  réglée, jamais sa valeur.
 - **Frontend** : `pkceMethod: 'S256'` à `kc.init()` ; le jeton n'est joint qu'aux adresses de
   `tokenBases()` (`core/env.ts`) — une API de plus s'y ajoute ; le retour après connexion passe par
   `core/redirect-uri.ts`, jamais par un paramètre d'URL. Fichiers servis par `storage` : jeton en

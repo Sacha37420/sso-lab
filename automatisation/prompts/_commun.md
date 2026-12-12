@@ -68,6 +68,11 @@ contrôle de sécurité.
   déploiement et vérification réelle) : ce qui la concerne va dans le rapport.
 - Ne change aucune route d'API existante ni la forme de ses réponses : d'autres apps et le frontend
   les consomment (`storage` a neuf consommateurs).
+- **N'ajoute aucune IA hors du client commun** (§ 5) : ni appel direct à un fournisseur, ni paquet
+  `anthropic`/`mistralai`/`openai`/`google-genai`, ni champ ou coffre de clé d'IA ; ne modifie pas
+  `api/lab_ai.py`. Ne réintroduis rien de ce que le chantier « modal-ia » a retiré (assistant
+  « deepsearch » de `code-route`, coffres de clés d'IA des apps). Seule exception : `app-builder`
+  garde son coffre de clés (Claude, Mistral, Albert), à côté de Modal.
 
 ### Chemins refusés dans un correctif
 
@@ -138,7 +143,15 @@ d'elles est un constat.
   un lien secret ou une clé passée en paramètre. Rendre un message fixe.
 - **Un sérialiseur appelé sans `request` dans son contexte** ne sait pas qui lit : un champ masqué
   « sauf pour le propriétaire » doit être masqué par défaut quand `request` manque.
-- **Clés d'API des utilisateurs : coffre serveur** (`VAULT_ENCRYPTION_KEY`, `EncryptedTextField`),
+- **IA d'une app : uniquement par `api/lab_ai.py`** (copie identique au gabarit
+  `_templates/django-angular/backend/api/lab_ai.py`, jamais modifiée) **et `backend/lab-ai.json`**
+  (services `chat`/`ocr`/`image`, modèles du catalogue d'oauth-hub). Chaque utilisateur paie avec son
+  propre compte Modal, activé dans oauth-hub : requête ⇒ jeton de l'utilisateur ; tâche de fond ⇒
+  `on_behalf_of` = `sub` de l'utilisateur qui l'a déclenchée, mémorisé au lancement (jamais celui d'un
+  autre). Erreur IA ⇒ `{"code": "ai_<code>", "detail", "manage_url"?}` avec le `status` de
+  `LabAIError`, jamais 500. Un appel direct à un fournisseur ou un champ de clé d'IA (hors
+  `app-builder`) est un constat.
+- **Clés d'API des utilisateurs (services tiers) : coffre serveur** (`VAULT_ENCRYPTION_KEY`, `EncryptedTextField`),
   plus rien en `localStorage` ; une réponse d'API ne rend que `…_configured`, jamais la clé. Ne
   jamais régénérer `VAULT_ENCRYPTION_KEY` ni `OAUTH_HUB_ENCRYPTION_KEY`.
 - Frontend : **PKCE** (`pkceMethod: 'S256'` à `kc.init()`) ; l'intercepteur ne joint le jeton
