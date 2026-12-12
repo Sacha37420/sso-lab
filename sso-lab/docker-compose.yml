@@ -227,6 +227,10 @@ services:
       OAUTH2_PROXY_COOKIE_SECURE: "true"
       OAUTH2_PROXY_COOKIE_SAMESITE: "lax"
       OAUTH2_PROXY_COOKIE_NAME: "_oauth2_proxy_code"
+      # Cookie limité à /code/ (chantier modal-ia, D9) : sans chemin, il partait vers toutes les
+      # apps de l'origine (même DOMAIN), donc lisible par leurs backends. Le secret a été changé
+      # au passage, ce qui invalide les anciens cookies en Path=/.
+      OAUTH2_PROXY_COOKIE_PATH: "/code/"
       # Accès : groupe `admins` SEULEMENT (2026-10-11). code-server monte tout le
       # dépôt, le socket Docker, ~/.ssh et ~/.claude : y entrer vaut un accès root à
       # l'hôte. Il était ouvert à `developers` ; les développeurs ont désormais

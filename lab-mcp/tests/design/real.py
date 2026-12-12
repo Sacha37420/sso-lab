@@ -83,7 +83,7 @@ async def main() -> None:
     print("  Mounts :", mounts)
     print("  Tmpfs  :", d["HostConfig"]["Tmpfs"])
     check(mounts == [("bind", f"{WORK}/alice/.home", "/home/coder")], "un seul montage lié : la maison")
-    check(set((d["HostConfig"]["Tmpfs"] or {})) == {"/work/conception", "/run/lab-conception"}, "deux tmpfs, et eux seuls")
+    check(set((d["HostConfig"]["Tmpfs"] or {})) == {"/work/conception", "/run/lab-conception", "/run/lab-modal"}, "trois tmpfs, et eux seuls")
     check(not d["HostConfig"].get("Mounts") and not d["HostConfig"].get("VolumesFrom"), "aucun autre montage")
     labels = {k: v for k, v in d["Config"]["Labels"].items() if k.startswith("lab.")}
     print("  étiquettes :", labels)

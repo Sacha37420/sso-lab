@@ -195,7 +195,8 @@ _orph="$(jq -r '.[] | (.Name|ltrimstr("/")) as $n | select($n | test("^[a-z]+_[a
 [[ -z "$_orph" ]] && ok "aucun conteneur lancé à la main et oublié" || while IFS= read -r l; do warn "conteneur sans nom de service, probablement un essai oublié : $l"; done <<< "$_orph"
 # Portes de l'hôte (CLAUDE.md, « Règles à ne pas rouvrir ») : le socket Docker n'est monté
 # que par le moteur, les deux Caddy et code-server ; code-server n'est ouvert qu'à `admins`.
-_sock="$(jq -r '.[] | (.Name|ltrimstr("/")) as $n | select(any(.Mounts[]?; .Source == "/var/run/docker.sock" or .Source == "/run/docker.sock"))
+# Un montage de /, /run, /var ou /var/run le donne aussi : compté comme le socket (modal-ia).
+_sock="$(jq -r '.[] | (.Name|ltrimstr("/")) as $n | select(any(.Mounts[]?; .Source as $s | ["/", "/run", "/var", "/var/run", "/run/docker.sock", "/var/run/docker.sock"] | index($s)))
          | select($n | test("^(lab-mcp|caddy|caddy2|code-server)$") | not) | $n' <<< "$_all" | tr '\n' ' ')"
 [[ -z "$_sock" ]] && ok "socket Docker monté par lab-mcp, caddy, caddy2 et code-server seulement" \
   || bad "socket Docker monté par un conteneur non prévu : $_sock"

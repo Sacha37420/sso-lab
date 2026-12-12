@@ -1433,6 +1433,13 @@ if [[ -f "$SA_ROLES_FILE" ]]; then
   upsert_env "$APP_ENV" "KEYCLOAK_ADMIN_CLIENT_ID"     "$ADMIN_CLIENT_ID"
   upsert_env "$APP_ENV" "KEYCLOAK_ADMIN_CLIENT_SECRET" "$ADMIN_SECRET"
   success "  Identifiants admin écrits dans $APP_ENV (KEYCLOAK_ADMIN_CLIENT_ID/SECRET)."
+  # IA (chantier modal-ia, I3) : même compte de service, pour demander à oauth-hub la clé IA d'un
+  # utilisateur. Rempli SEULEMENT si l'app déclare ces clés (aucune app sans IA n'est touchée).
+  if [[ "${NO_ENV:-false}" != "true" ]] && grep -qE '^LAB_AI_SERVICE_CLIENT_ID=' "$APP_ENV" 2>/dev/null; then
+    upsert_env "$APP_ENV" "LAB_AI_SERVICE_CLIENT_ID"     "$ADMIN_CLIENT_ID"
+    upsert_env "$APP_ENV" "LAB_AI_SERVICE_CLIENT_SECRET" "$ADMIN_SECRET"
+    success "  Compte de service IA écrit dans $APP_ENV (LAB_AI_SERVICE_CLIENT_ID/SECRET)."
+  fi
 fi
 
 # ── Résumé ────────────────────────────────────────────────────────────────────

@@ -124,11 +124,12 @@ class ContainerTests(unittest.IsolatedAsyncioTestCase):
         # Aucune valeur sur la ligne de commande : seulement des noms.
         for value in env.values():
             self.assertNotIn(value, opt_values(args, "-e"))
-        # Montages : exactement la maison et deux tmpfs.
+        # Montages : exactement la maison et trois tmpfs (dont la clé Modal, modal-ia I6).
         self.assertEqual(opt_values(args, "-v"), [f"{WORK}/alice/.home:/home/coder"])
         self.assertEqual(opt_values(args, "--tmpfs"), [
             "/work/conception:rw,nosuid,nodev,exec,size=64m,uid=1000,gid=1000,mode=0755",
-            "/run/lab-conception:rw,nosuid,nodev,noexec,size=1m,uid=1000,gid=1000,mode=0700"])
+            "/run/lab-conception:rw,nosuid,nodev,noexec,size=1m,uid=1000,gid=1000,mode=0700",
+            "/run/lab-modal:rw,nosuid,nodev,noexec,size=64k,uid=1000,gid=1000,mode=0700"])
         self.assertFalse(any(a.startswith("--mount") or a == "--volume" for a in args))
         # Étiquettes : lab.ws (reconcile), mode et spec ; jamais lab.ws.app.
         self.assertEqual(opt_values(args, "--label"), ["lab.ws=ws-", "lab.ws.mode=conception", "lab.ws.spec=12"])
@@ -147,7 +148,8 @@ class ContainerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("network", "connect"), kinds)
 
     async def test_projet_inchange_sauf_lab_ws_mode(self):
-        """La ligne d'avant ce chantier, à l'identique, plus « -e LAB_WS_MODE » (valeur « projet »)."""
+        """La ligne d'avant ce chantier, à l'identique, plus « -e LAB_WS_MODE » (valeur « projet ») et le
+        tmpfs vide de la clé Modal (chantier modal-ia, I6)."""
         await self.m._start("alice", "zzapp", "alice", "gho_faux", ("Alice", "7+a@users.noreply.github.com"))
         (args, env), = self.m.runs()
         clone, home = f"{WORK}/alice/zzapp", f"{WORK}/alice/.home"
@@ -156,6 +158,7 @@ class ContainerTests(unittest.IsolatedAsyncioTestCase):
                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                "--memory", CFG.ws_memory, "--memory-swap", CFG.ws_memory, "--cpus", CFG.ws_cpus,
                "--pids-limit", str(CFG.ws_pids), "-v", f"{clone}:/work/zzapp", "-v", f"{home}:/home/coder",
+               "--tmpfs", "/run/lab-modal:rw,nosuid,nodev,noexec,size=64k,uid=1000,gid=1000,mode=0700",
                "-e", "LAB_MCP_URL", "-e", "LAB_MCP_TOKEN", "-e", "LAB_APP", "-e", "LAB_UID", "-e", "GH_TOKEN",
                "-e", "LAB_WS_MODE",
                "-e", "LAB_GIT_AUTHOR_NAME", "-e", "LAB_GIT_AUTHOR_EMAIL",
@@ -165,7 +168,9 @@ class ContainerTests(unittest.IsolatedAsyncioTestCase):
                                     "LAB_GIT_AUTHOR_NAME", "LAB_GIT_AUTHOR_EMAIL"})
         self.assertEqual((env["LAB_WS_MODE"], env["LAB_APP"], env["GH_TOKEN"]), ("projet", "zzapp", "gho_faux"))
         self.assertTrue(env["LAB_MCP_TOKEN"].startswith(WS_TOKEN_PREFIX))
-        self.assertNotIn("--tmpfs", args)
+        # Un seul tmpfs en mode projet : celui de la clé Modal (aucun tmpfs de conception).
+        self.assertEqual(opt_values(args, "--tmpfs"),
+                         ["/run/lab-modal:rw,nosuid,nodev,noexec,size=64k,uid=1000,gid=1000,mode=0700"])
         self.assertEqual(self.m.lookup_token(env["LAB_MCP_TOKEN"]), ("alice", "zzapp"))
 
     async def test_projet_sans_identite(self):

@@ -210,6 +210,7 @@ else
     _o="${_opts[$_i]}"; _v="${_opts[$((_i + 1))]:-}"
     case "$_o" in
       --public) ;;
+      --pkce) ;;   # exige PKCE S256 : ne fait que durcir le client (posé par new-app.sh depuis modal-ia)
       --port)
         [[ ",$PORTS_CSV," == *",$_v,"* ]] || refuse client-opts ".keycloak-client-opts : --port $_v n'est pas un port de la ligne .ports de l'app"
         _i=$((_i + 1)) ;;
