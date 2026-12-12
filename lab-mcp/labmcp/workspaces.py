@@ -26,7 +26,8 @@ dont on attend qu'il réponde. Ouvrir l'un ne ferme pas l'autre.
 DEUX MODES (chantier claude-code-app-builder, I1) : « projet » (le clone d'un
 projet monté sur `/work/<app>`, jeton du moteur, jeton GitHub) et « conception »
 (aucun projet : deux tmpfs, ni jeton du moteur ni jeton GitHub, une étiquette
-`spec_id` que le moteur ne vérifie pas). Même nom de conteneur, même réseau, même
+`spec_id` que le moteur ne vérifie pas). Les deux modes ont en plus le tmpfs `/run/lab-modal`
+(clé Modal remise par le navigateur, chantier modal-ia). Même nom de conteneur, même réseau, même
 enfermement : un dev n'a toujours qu'UN espace, et ouvrir l'un ferme l'autre.
 
 Tout l'état est en mémoire, et seuls des condensats (SHA-256) des jetons,
@@ -85,6 +86,14 @@ CLOCK_SLACK = 5         # un `last_activity_ms` plus loin que cela dans le futur
 CODER_UID = CODER_GID = 1000
 DESIGN_WORK = "/work/conception"        # tmpfs, 0755 : `.mcp.json` et `LISEZMOI.md`, sans secret
 DESIGN_RUN = "/run/lab-conception"      # tmpfs, 0700 : le seul emplacement du jeton `abt_` (I2)
+# tmpfs 0700, dans les DEUX modes (chantier modal-ia, I6) : seul emplacement de la clé Modal que le
+# navigateur du titulaire remet à son espace (`POST /ws/<uid>/_chat/api/modal-key`). Vide sinon ;
+# disparaît avec le conteneur. Le service de l'espace refuse d'écrire ailleurs que sur un tmpfs.
+MODAL_RUN = "/run/lab-modal"
+
+
+def modal_tmpfs() -> list[str]:
+    return ["--tmpfs", f"{MODAL_RUN}:rw,nosuid,nodev,noexec,size=64k,uid={CODER_UID},gid={CODER_GID},mode=0700"]
 DESIGN_MCP_PATH = "/app-builder-api/api/mcp/"
 SPEC_ID_MAX = 2 ** 63 - 1               # identifiant d'App Builder : un bigint PostgreSQL au plus
 MODE_PROJECT, MODE_DESIGN = "projet", "conception"
@@ -268,8 +277,10 @@ class WorkspaceManager:
             env["LAB_GIT_AUTHOR_NAME"], env["LAB_GIT_AUTHOR_EMAIL"] = author
         labels = [f"lab.ws.app={app}"] + (["lab.ws.delegated=1"] if delegated else [])
         await self._launch(owner, labels=labels,
-                           # Deux montages, et rien d'autre : le projet et la maison du dev.
-                           mounts=["-v", f"{clone}:/work/{app}", "-v", f"{home}:/home/coder"], env=env)
+                           # Deux montages, et rien d'autre : le projet et la maison du dev
+                           # (plus le tmpfs vide de la clé Modal, I6 de modal-ia).
+                           mounts=["-v", f"{clone}:/work/{app}", "-v", f"{home}:/home/coder"] + modal_tmpfs(),
+                           env=env)
         ws = Workspace(uid=owner, app=app, token_hash=_h(token), opened_by=viewer, with_github=bool(gh_token),
                        with_git_identity=bool(author),
                        # Session interne : le moteur n'est sur aucun réseau d'espace, il sonde
@@ -280,7 +291,7 @@ class WorkspaceManager:
 
     def design_spec(self, owner: str, spec_id: int) -> tuple[list[str], list[str], dict[str, str]]:
         """Étiquettes, montages et environnement d'un espace en conception (I1), EXACTEMENT :
-        la maison et deux tmpfs ; quatre variables, aucun secret. Ni `LAB_MCP_TOKEN`, ni
+        la maison et trois tmpfs (dont celui de la clé Modal, I6 de modal-ia) ; quatre variables, aucun secret. Ni `LAB_MCP_TOKEN`, ni
         `LAB_MCP_URL`, ni `GH_TOKEN`, ni `LAB_APP`, ni identité git."""
         if not valid_spec_id(spec_id):
             raise LabError("invalid", "spec_id doit être un entier ≥ 1.", field="spec_id")
@@ -288,7 +299,7 @@ class WorkspaceManager:
         labels = [f"lab.ws.mode={MODE_DESIGN}", f"lab.ws.spec={spec_id}"]
         mounts = ["-v", f"{self.home(owner)}:/home/coder",
                   "--tmpfs", f"{DESIGN_WORK}:rw,nosuid,nodev,exec,size=64m,{owner_opts},mode=0755",
-                  "--tmpfs", f"{DESIGN_RUN}:rw,nosuid,nodev,noexec,size=1m,{owner_opts},mode=0700"]
+                  "--tmpfs", f"{DESIGN_RUN}:rw,nosuid,nodev,noexec,size=1m,{owner_opts},mode=0700"] + modal_tmpfs()
         env = {"LAB_UID": owner, "LAB_WS_MODE": MODE_DESIGN, "LAB_DESIGN_SPEC_ID": str(spec_id),
                "LAB_APP_BUILDER_MCP_URL": self.cfg.public_origin + DESIGN_MCP_PATH}
         return labels, mounts, env

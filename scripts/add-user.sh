@@ -321,15 +321,19 @@ GROUPS_LIST="$(IFS=', '; echo "${SELECTED_GROUPS[*]:-aucun}")"
 if [[ -z "$SMTP_HOST_VAL" || -z "$SMTP_FROM_VAL" ]]; then
   warn "SMTP non configuré (SMTP_HOST/SMTP_FROM vide dans $SSO_ENV) — email non envoyé."
 else
-  MAIL_STATUS=$(python3 - "$SMTP_HOST_VAL" "$SMTP_PORT_VAL" "$SMTP_USER_VAL" "$SMTP_PASS_VAL" \
+  # Les deux mots de passe passent par l'environnement, jamais en argument (visibles dans ps).
+  MAIL_STATUS=$(LAB_SMTP_PASS="$SMTP_PASS_VAL" LAB_NEW_PASSWORD="$PASSWORD" \
+    python3 - "$SMTP_HOST_VAL" "$SMTP_PORT_VAL" "$SMTP_USER_VAL" \
     "$SMTP_FROM_VAL" "$SMTP_DISP_VAL" "$SMTP_STARTTLS_VAL" "$SMTP_SSL_VAL" \
-    "$EMAIL" "$FIRST_NAME" "$USERNAME" "$PASSWORD" "$BASE_URL" "$GROUPS_LIST" <<'PY'
-import smtplib, ssl, sys
+    "$EMAIL" "$FIRST_NAME" "$USERNAME" "$BASE_URL" "$GROUPS_LIST" <<'PY'
+import os, smtplib, ssl, sys
 from email.mime.text import MIMEText
 from email.utils import formataddr
 
-(host, port, user, password, mail_from, from_display, starttls, use_ssl,
- to_email, first_name, username, new_password, base_url, groups_list) = sys.argv[1:15]
+(host, port, user, mail_from, from_display, starttls, use_ssl,
+ to_email, first_name, username, base_url, groups_list) = sys.argv[1:13]
+password = os.environ.get("LAB_SMTP_PASS", "")
+new_password = os.environ.get("LAB_NEW_PASSWORD", "")
 
 body = f"""Bonjour {first_name},
 
@@ -380,7 +384,13 @@ echo "════════════════════════�
 ok "Compte créé."
 echo "  Utilisateur : $USERNAME"
 echo "  Email       : $EMAIL"
-echo "  Mot de passe : $PASSWORD"
+# Le mot de passe n'est affiché que si l'email n'est pas parti (même règle que lab-admin) :
+# sinon il resterait dans l'historique du terminal et les journaux d'une session.
+if [[ "${MAIL_STATUS:-}" == "OK" ]]; then
+  echo "  Mot de passe : (envoyé par email, non affiché)"
+else
+  echo "  Mot de passe : $PASSWORD"
+fi
 echo "  Groupes     : $GROUPS_LIST"
 echo "  Lien serveur : ${BASE_URL:-(non configuré)}"
 echo "═══════════════════════════════════════════════════════════════════"

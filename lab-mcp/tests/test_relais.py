@@ -572,7 +572,8 @@ class T4_Espace(Base):
         self.assertEqual(launch["owner"], "relais")
         self.assertIn("lab.ws.delegated=1", launch["labels"])
         self.assertIn("lab.ws.app=zzdel", launch["labels"])
-        self.assertEqual(launch["mounts"], ["-v", f"{WORK}/relais/zzdel:/work/zzdel", "-v", f"{WORK}/relais/.home:/home/coder"])
+        self.assertEqual(launch["mounts"], ["-v", f"{WORK}/relais/zzdel:/work/zzdel", "-v", f"{WORK}/relais/.home:/home/coder",
+                                            "--tmpfs", "/run/lab-modal:rw,nosuid,nodev,noexec,size=64k,uid=1000,gid=1000,mode=0700"])
         env = launch["env"]
         self.assertEqual((env["LAB_UID"], env["LAB_APP"], env["GH_TOKEN"]), ("relais", "zzdel", "gho_JETON_DE_relais"))
         self.assertEqual((env["LAB_GIT_AUTHOR_NAME"], env["LAB_GIT_AUTHOR_EMAIL"]),

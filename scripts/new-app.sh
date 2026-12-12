@@ -447,6 +447,15 @@ _render_env_content() {
     echo "EMAIL_USE_SSL="
     echo "DEFAULT_FROM_EMAIL="
     echo ""
+    # IA (chantier modal-ia, I3) : la clé de chaque utilisateur vient d'oauth-hub (son propre
+    # compte Modal). Le secret du compte de service <app>-admin est recopié ici par
+    # create-app-client.sh, qui ne remplit ces deux clés que si elles sont déclarées.
+    echo "# ── IA (oauth-hub, Modal de chaque utilisateur) ──────────────────"
+    echo "LAB_AI_OAUTH_HUB_URL=http://oauth-hub-backend:8000"
+    echo "LAB_AI_SERVICE_CLIENT_ID="
+    echo "LAB_AI_SERVICE_CLIENT_SECRET="
+    echo "LAB_AI_KEYCLOAK_TOKEN_URL=http://keycloak:8080/realms/ssolab/protocol/openid-connect/token"
+    echo ""
   fi
   echo "# ── SSO Keycloak ─────────────────────────────────────────────────"
   echo "KEYCLOAK_CLIENT_ID=${client_id}"
@@ -554,7 +563,9 @@ COPY . .
 EXPOSE 8000
 # gunicorn et non runserver (serveur de développement). Réglages et raisons :
 # gunicorn.conf.py (fourni par le gabarit).
-CMD ["sh", "-c", "python manage.py migrate --no-input && exec gunicorn -c gunicorn.conf.py config.wsgi:application"]
+# enregistrer_ia (chantier modal-ia) : publie la définition IA de l'app (backend/lab-ai.json) auprès
+# d'oauth-hub ; son échec ne bloque jamais le démarrage, celui de migrate si.
+CMD ["sh", "-c", "python manage.py migrate --no-input && { python manage.py enregistrer_ia || true; } && exec gunicorn -c gunicorn.conf.py config.wsgi:application"]
 EOF
   ok "Dockerfile Django"
 }
@@ -1080,8 +1091,9 @@ _configure_django_project() {
   title="$(echo "${name}" | sed 's/-/ /g' | awk '{for(i=1;i<=NF;i++) $i=toupper(substr($i,1,1)) substr($i,2); print}')"
 
 
-  # Copie du template par-dessus le scaffold (remplace config/, ajoute api/)
-  cp -r "${tmpl}/." "${dir}/"
+  # Copie du template par-dessus le scaffold (remplace config/, ajoute api/).
+  # Jamais un .env* du gabarit : il écraserait celui que write_env_files a écrit (sso-lab#46).
+  tar -C "${tmpl}" --exclude='.env*' -cf - . | tar -C "${dir}" -xf -
 
   # Remplacement des placeholders dans tous les fichiers Python
   find "${dir}" -type f -name "*.py" | while IFS= read -r f; do
@@ -1114,8 +1126,8 @@ _apply_angular_template() {
   local title
   title="$(echo "${appname}" | sed 's/-/ /g' | awk '{for(i=1;i<=NF;i++) $i=toupper(substr($i,1,1)) substr($i,2); print}')"
 
-  # Copie des fichiers de template par-dessus le projet ng new
-  cp -r "${tmpl}/." "${dir}/"
+  # Copie des fichiers de template par-dessus le projet ng new (jamais un .env*, sso-lab#46)
+  tar -C "${tmpl}" --exclude='.env*' -cf - . | tar -C "${dir}" -xf -
 
   # Remplacement des placeholders
   find "${dir}/src" -type f | while IFS= read -r f; do
@@ -1320,6 +1332,9 @@ case "$APP_TYPE" in
     # Sans ce fichier, create-app-client.sh n'aurait aucun --require-group à appliquer
     # et KEYCLOAK_REQUIRED_GROUPS resterait vide : l'API accepterait tout compte du realm.
     printf -- '--port %s --caddy-path %s%s\n' "$BACKEND_PORT" "$APP_NAME" "$KC_GROUP_OPT" > "${APP_DIR}/.keycloak-client-opts"
+    # Vide = client compagnon <app>-admin sans aucun rôle d'administration : c'est le compte de
+    # service qui demande à oauth-hub la clé IA d'un utilisateur (modal-ia, LAB_AI_SERVICE_CLIENT_*).
+    : > "${APP_DIR}/.keycloak-service-account-roles"
     ok ".keycloak-client-opts créé (client Django, port ${BACKEND_PORT}, path /${APP_NAME}${KC_GROUP_OPT:+, groupe(s):${REQUIRE_GROUP}})"
     [[ "$DO_SCAFFOLD" =~ ^[Oo]$ ]] && scaffold_django "$APP_DIR" "$APP_NAME" "$DB_SCHEMA" "django-only"
     ;;
@@ -1336,7 +1351,8 @@ case "$APP_TYPE" in
     write_env_files          "$APP_DIR" "$DB_SCHEMA" "true" "$APP_NAME" "$BACKEND_PORT" "$ANGULAR_PORT" "django" "/${APP_NAME}-api" "$DB_INSTANCE"
     add_schema               "$DB_SCHEMA" "$DB_INSTANCE"
     register_ports           "$APP_NAME" "$BACKEND_PORT" "$ANGULAR_PORT"
-    printf -- '--public --port %s --caddy-path %s%s\n' "$ANGULAR_PORT" "$APP_NAME" "$KC_GROUP_OPT" > "${APP_DIR}/.keycloak-client-opts"
+    printf -- '--public --port %s --caddy-path %s%s --pkce\n' "$ANGULAR_PORT" "$APP_NAME" "$KC_GROUP_OPT" > "${APP_DIR}/.keycloak-client-opts"
+    : > "${APP_DIR}/.keycloak-service-account-roles"   # compte de service IA, sans rôle (voir type 3)
     ok ".keycloak-client-opts créé (client public Angular, port ${ANGULAR_PORT}, path /${APP_NAME}${KC_GROUP_OPT:+, groupe(s):${REQUIRE_GROUP}})"
     if [[ "$DO_SCAFFOLD" =~ ^[Oo]$ ]]; then
       scaffold_django  "$APP_DIR/backend"  "$APP_NAME"            "$DB_SCHEMA"
@@ -1355,7 +1371,7 @@ case "$APP_TYPE" in
     write_env_files          "$APP_DIR" "$DB_SCHEMA" "false" "$APP_NAME" "" "$ANGULAR_PORT"
     # Pas de schéma BDD : Angular est un frontend, il ne se connecte pas à PostgreSQL
     register_ports           "$APP_NAME" "" "$ANGULAR_PORT"
-    printf -- '--public --port %s --caddy-path %s%s\n' "$ANGULAR_PORT" "$APP_NAME" "$KC_GROUP_OPT" > "${APP_DIR}/.keycloak-client-opts"
+    printf -- '--public --port %s --caddy-path %s%s --pkce\n' "$ANGULAR_PORT" "$APP_NAME" "$KC_GROUP_OPT" > "${APP_DIR}/.keycloak-client-opts"
     ok ".keycloak-client-opts créé (client public Angular, port ${ANGULAR_PORT}, path /${APP_NAME}${KC_GROUP_OPT:+, groupe(s):${REQUIRE_GROUP}})"
     [[ "$DO_SCAFFOLD" =~ ^[Oo]$ ]] && scaffold_angular "$APP_DIR" "$APP_NAME" "$ANGULAR_PORT" "" "angular-only" && {
       if [[ -n "${SUDO_UID-}" ]]; then
