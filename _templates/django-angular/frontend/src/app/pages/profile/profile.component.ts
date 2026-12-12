@@ -34,8 +34,11 @@ export class ProfileComponent implements OnInit {
       },
       error: (err) => {
         this.loading.set(false);
+        // 401/403 : l'API refuse ce compte (groupe requis, client) — le dire en clair.
         // `status` vaut 0 quand le serveur n'a pas répondu (réseau) : jamais « (0) ».
-        this.error.set(`Impossible de charger le profil (${err.status || 'réseau'})`);
+        this.error.set(err.status === 401 || err.status === 403
+          ? "Accès refusé : votre compte n'est pas autorisé à utiliser cette application."
+          : `Impossible de charger le profil (${err.status || 'réseau'})`);
       },
     });
   }

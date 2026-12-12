@@ -2,7 +2,7 @@ interface EnvWindow {
   __env?: { apiUrl?: string };
 }
 
-/** Base de l'API de cette app (même défaut que `ApiService`). */
+/** Base de l'API de cette app (seule source : `ApiService` et `tokenBases()` la lisent ici). */
 export function apiUrl(): string {
   return (window as unknown as EnvWindow).__env?.apiUrl ?? 'http://localhost:__BACKEND_PORT__';
 }
