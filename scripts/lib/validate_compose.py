@@ -45,7 +45,11 @@ SERVICE_KEYS_CHECKED = {
     # Présentes dans la liste pour produire un refus au message précis :
     "privileged", "cap_add", "cap_drop", "devices", "device_cgroup_rules",
     "network_mode", "pid", "ipc",
+    # Seulement `no-new-privileges` (durcissement ; chantier modal-ia, exécuteur d'oauth-hub) :
+    # seccomp/apparmor/label en `unconfined` retireraient au contraire une barrière.
+    "security_opt",
 }
+SECURITY_OPT_ALLOWED = {"no-new-privileges", "no-new-privileges:true", "no-new-privileges=true"}
 
 # Sous-directives Caddy autorisées à l'intérieur d'un bloc handle/handle_path.
 CADDY_SUBDIRECTIVES = {"reverse_proxy", "encode", "header", "request_body", "rewrite", "uri"}
@@ -187,6 +191,15 @@ def main():
         if svc.get("network_mode") not in (None, ""):
             refuse("network_mode", f"{where} : `network_mode: {svc['network_mode']}` interdit "
                                    "(host, container:…, service:… — seuls les réseaux déclarés sont permis)")
+        sec = svc.get("security_opt")
+        if sec not in (None, [], ""):
+            if not isinstance(sec, list):
+                refuse("security_opt", f"{where} : `security_opt` doit être une liste")
+            else:
+                for opt in sec:
+                    if not isinstance(opt, str) or opt.strip() not in SECURITY_OPT_ALLOWED:
+                        refuse("security_opt", f"{where} : `security_opt: {opt}` interdit "
+                                               "(seul `no-new-privileges:true` est permis)")
         if svc.get("pid") not in (None, ""):
             refuse("pid", f"{where} : `pid: {svc['pid']}` interdit")
         if svc.get("ipc") not in (None, "", "private", "none"):
