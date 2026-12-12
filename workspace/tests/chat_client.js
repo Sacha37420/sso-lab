@@ -5,6 +5,8 @@
 //
 //   node chat_client.js ouvre <agent>      ouvre une conversation, rend l'état vu par la page
 //                                          (`ouvre claude` : rend le refus `agent_inconnu`)
+//   node chat_client.js reprise-mode       reprise d'une conversation vivante dont l'agent a changé
+//                                          de mode seul : le mode strict doit être réimposé
 //   node chat_client.js conversation       déroule tout le scénario avec le faux agent, sous
 //                                          Vibe (seul assistant de l'écran de conversation depuis le
 //                                          contrat « claude-code-app-builder » v3)
@@ -198,9 +200,38 @@ async function conversation() {
   return R;
 }
 
+// Reprise d'une conversation vivante après que l'agent a changé de mode DE LUI-MÊME (scénario
+// « bascule » du faux agent) : le service doit réimposer le mode strict avant de la montrer —
+// rattachement par défaut (`open` sans sessionId) comme reprise explicite (`load`).
+async function repriseMode() {
+  const R = {};
+  let p = new Page(); await p.connecte();
+  p.envoie({ type: 'open', agent: 'vibe', sessionId: null });
+  await p.attend(() => p.session);
+  const id = p.session.sessionId;
+  R.ouverte = p.session.mode.current;
+  p.prompt('bascule'); await p.finTour();
+  await p.attend(() => p.session.mode.current !== R.ouverte, 5000);
+  R.apres_bascule = p.session.mode.current;
+  await p.coupe();
+  p = new Page(); await p.connecte();
+  p.envoie({ type: 'open', agent: 'vibe', sessionId: null });
+  await p.attend(() => p.session || p.erreurs.length);
+  R.rattache = { meme: !!p.session && p.session.sessionId === id, mode: p.session && p.session.mode.current, erreurs: p.erreurs.length };
+  p.prompt('bascule'); await p.finTour();
+  await p.attend(() => p.session.mode.current !== R.rattache.mode, 5000);
+  R.apres_bascule2 = p.session.mode.current;
+  p.session = null;
+  p.envoie({ type: 'load', sessionId: id });
+  await p.attend(() => p.session || p.erreurs.length);
+  R.charge = { meme: !!p.session && p.session.sessionId === id, mode: p.session && p.session.mode.current, erreurs: p.erreurs.length };
+  p.ws.close();
+  return R;
+}
+
 (async () => {
   const [, , cmd, arg] = process.argv;
-  const r = cmd === 'ouvre' ? await ouvre(arg) : await conversation();
+  const r = cmd === 'ouvre' ? await ouvre(arg) : cmd === 'reprise-mode' ? await repriseMode() : await conversation();
   console.log('RESULTAT ' + JSON.stringify(r));
   process.exit(0);
 })().catch(e => { console.log('RESULTAT ' + JSON.stringify({ fatal: String(e && e.stack || e) })); process.exit(1); });

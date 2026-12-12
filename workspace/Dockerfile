@@ -34,7 +34,7 @@ ARG EXT_PYTHON_VERSION=2026.4.0
 # Service de conversation (chat/) : version exacte dans chat/package.json et verrou
 # chat/package-lock.json (somme d'intégrité). L'ARG ci-dessous la RÉPÈTE pour que ce fichier
 # reste la liste des versions : le build échoue s'il diverge du verrou.
-ARG WS_VERSION=8.21.3
+ARG WS_VERSION=8.23.0
 # Extension officielle d'Anthropic pour VS Code (contrat « claude-code-app-builder » v3, I2) :
 # paquet linux-x64 d'Open VSX, publié le 2026-10-09 (même version que le CLI ci-dessus ; son
 # binaire embarqué annonce « 2.1.296 (Claude Code) »). Somme = celle publiée par Open VSX
@@ -151,6 +151,13 @@ COPY bin/lab-conception /usr/local/bin/lab-conception
 RUN chmod 0755 /usr/local/bin/lab-conception \
  && bash -n /usr/local/bin/lab-conception && lab-conception --help >/dev/null \
  && test -f /opt/lab/chat/public/conception.html && test -f /opt/lab/chat/public/claude.html
+
+# IA Modal de l'utilisateur (chantier « modal-ia », contrat v2, I6) : `lab-modal` lance Vibe dans le
+# terminal sur la clé remise à l'espace (/run/lab-modal, tmpfs posé par le moteur), par
+# l'environnement seulement — comme l'écran de conversation. Aucune configuration dans l'image.
+COPY bin/lab-modal /usr/local/bin/lab-modal
+RUN chmod 0755 /usr/local/bin/lab-modal \
+ && bash -n /usr/local/bin/lab-modal && lab-modal --help >/dev/null
 
 # Extension Claude Code d'Anthropic, INTÉGRÉE à code-server (comme lab-essai) : hors de la maison,
 # non modifiée, présente dans tout espace — y compris pour un dev dont la maison a déjà ses

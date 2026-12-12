@@ -364,9 +364,10 @@ class Agent {
     let proc;
     try {
       // Même environnement que le service (donc que le terminal de l'éditeur), même dossier.
+      // + la configuration Modal si une clé a été remise (envModal, I6) : relue à chaque démarrage.
       // stderr de l'agent : jeté, il peut porter du contenu de conversation.
       // detached : l'agent et ses enfants (le `claude` piloté) forment un groupe, arrêté d'un bloc.
-      proc = spawn(bin, args, { cwd: WORK, env: { ...process.env, ...this.def.env }, stdio: ['pipe', 'pipe', 'ignore'], detached: true });
+      proc = spawn(bin, args, { cwd: WORK, env: { ...process.env, ...this.def.env, ...envModal() }, stdio: ['pipe', 'pipe', 'ignore'], detached: true });
     } catch (e) { this.state = 'error'; this.detail = 'lancement impossible'; this.diffuse(); throw e; }
     this.proc = proc;
     const rpc = new Rpc(proc, (m, p, id) => this._requete(m, p, id), (m, p) => this._notification(m, p));
@@ -452,6 +453,18 @@ class Agent {
     await this.rpc.requete('session/set_mode', { sessionId: conv.id, modeId: conv.mode.strict }, 30000);
     conv.setMode(conv.mode.strict);
   }
+  // Reprise d'une conversation VIVANTE (rattachement d'une page, ou `load` d'une conversation
+  // encore ouverte) : l'agent a pu changer de mode de lui-même depuis la dernière imposition — le
+  // mode « demander » est réimposé avant de la montrer. Même échec fermé que `_imposeStrict`.
+  async _reimposeStrict(conv) {
+    if (conv.morte || !conv.mode.modes.length || conv.mode.current === conv.mode.strict) return;
+    if (!conv.mode.modes.some(m => m.id === conv.mode.strict)) {
+      throw Object.assign(new Error(`le mode « ${conv.mode.strict} » (demander avant d'agir) est introuvable chez cet assistant`), { code: 'MODE' });
+    }
+    await this.rpc.requete('session/set_mode', { sessionId: conv.id, modeId: conv.mode.strict }, 30000);
+    conv.setMode(conv.mode.strict);
+    conv.diffuseEtat();
+  }
   _confiance(conv, meta) {
     const t = meta && meta.workspace_trust;          // extension de Vibe
     conv.trust = t && typeof t.status === 'string' ? t.status : null;
@@ -490,7 +503,7 @@ class Agent {
   async charge(sessionId) {
     await this.assure();
     const vivante = this.convs.get(sessionId);
-    if (vivante && !vivante.morte) return vivante;
+    if (vivante && !vivante.morte) { await this._reimposeStrict(vivante); return vivante; }
     if (!this.caps.loadSession) throw new Error('cet assistant ne sait pas reprendre une conversation');
     // Seules les conversations de CE projet se reprennent.
     if (!(await this.liste()).some(s => s.sessionId === sessionId)) throw Object.assign(new Error('conversation introuvable pour ce projet'), { code: 'INCONNUE' });
@@ -597,7 +610,8 @@ async function ouvre(c, kind, sessionId, creer) {
       // Reprise par défaut : la conversation vivante la plus récemment regardée de cet agent.
       conv = [...a.convs.values()].filter(x => !x.morte && !x.loading).sort((x, y) => y.vueLe - x.vueLe)[0] || null;
     }
-    if (!conv) conv = await a.nouvelle();
+    if (conv) await a._reimposeStrict(conv);                 // reprise : mode « demander » réimposé
+    else conv = await a.nouvelle();
     if (c.agent !== a) return;                               // l'utilisateur a changé d'assistant entre-temps
     montre(c, conv);
   } catch (e) {
@@ -734,9 +748,146 @@ function recoitJeton(req, res) {
   });
 }
 
+// ── Récepteur de la clé Modal (chantier « modal-ia », contrat v2, I6) ────────
+// lab-admin obtient d'oauth-hub la clé de l'IA « lab-workspace » de l'utilisateur, puis SON
+// navigateur la remet ici (même origine, sans Authorization). La clé n'est JAMAIS rendue,
+// journalisée, ni écrite ailleurs que dans MODAL_FICHIER (tmpfs 0700 posé par le moteur, vérifié à
+// chaque écriture). Elle n'atteint Vibe que par l'environnement de son processus (envModal) :
+//   LAB_MODAL_API_KEY  = « <key_id>.<key_secret> » — Modal accepte ce jeton de proxy en
+//                        `Authorization: Bearer` (doc « webhook-proxy-auth »), que Vibe pose à partir
+//                        de la variable nommée par `api_key_env_var` ;
+//   VIBE_PROVIDERS / VIBE_MODELS / VIBE_ACTIVE_MODEL — couche « environnement » de la
+//                        configuration de Vibe 2.26.1 (au-dessus de ~/.vibe/config.toml et du
+//                        .vibe/config.toml du projet) : seulement le NOM de la variable de clé,
+//                        jamais sa valeur. ~/.vibe/config.toml et ~/.vibe/.env ne sont pas touchés.
+const ROUTE_MODAL = '/api/modal-key';
+const MODAL_DIR = process.env.LAB_MODAL_DIR || '/run/lab-modal';   // autre valeur : essais seulement
+const MODAL_FICHIER = path.join(MODAL_DIR, 'key.json');
+const MODAL_CHAMPS = ['endpoint_url', 'key_id', 'key_secret', 'model'];
+// Jetons de proxy Modal : préfixes `wk-` (identifiant) et `ws-` (secret), doc « workspace
+// proxy-tokens ». Jamais de « . » : ils sont joints par un point dans le Bearer.
+const RE_MODAL_ID = /^wk-[A-Za-z0-9]{8,128}$/;
+const RE_MODAL_SECRET = /^ws-[A-Za-z0-9]{8,128}$/;
+const RE_MODAL_MODELE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const MODAL_SUFFIXES = ['.modal.run', '.modal.direct'];
+const MODAL_FOURNISSEUR = 'lab-modal';         // nom du fournisseur ET alias du modèle chez Vibe
+const MODAL_VAR = 'LAB_MODAL_API_KEY';
+const TMPFS_MAGIC = 0x01021994;
+
+// `https://<sous-domaine>.modal.run` (ou .modal.direct), sans identifiants, port, chemin, requête
+// ni fragment. Rend l'origine normalisée, ou null.
+function urlModal(v) {
+  if (typeof v !== 'string' || v.length > 300) return null;
+  let u;
+  try { u = new URL(v); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hash) return null;
+  if (u.pathname !== '/' && u.pathname !== '') return null;
+  if (!/^https:\/\/[A-Za-z0-9.-]+\/?$/.test(v)) return null;       // aucune forme exotique acceptée
+  const h = u.hostname.toLowerCase();
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)) return null;
+  if (!MODAL_SUFFIXES.some(s => h.endsWith(s) && h.length > s.length)) return null;
+  return `https://${h}`;
+}
+// Contenu valide de MODAL_FICHIER, ou null (absent, illisible, ou altéré).
+function lisModal() {
+  let o;
+  try { o = JSON.parse(fs.readFileSync(MODAL_FICHIER, 'utf8')); } catch { return null; }
+  if (!o || typeof o !== 'object' || urlModal(o.endpoint_url) === null || typeof o.key_id !== 'string'
+      || !RE_MODAL_ID.test(o.key_id) || typeof o.key_secret !== 'string' || !RE_MODAL_SECRET.test(o.key_secret)
+      || typeof o.model !== 'string' || !RE_MODAL_MODELE.test(o.model)) return null;
+  return o;
+}
+function modalPose() { try { fs.lstatSync(MODAL_FICHIER); return true; } catch { return false; } }
+function etatModal() {
+  if (!modalPose()) return { set: false, key_id: null };
+  const o = lisModal();
+  return { set: true, key_id: o ? o.key_id : null };
+}
+// Variables ajoutées à l'environnement de Vibe quand une clé est posée (sinon : aucune).
+function envModal() {
+  const o = lisModal();
+  if (!o) return {};
+  return {
+    [MODAL_VAR]: `${o.key_id}.${o.key_secret}`,
+    VIBE_PROVIDERS: JSON.stringify([{ name: MODAL_FOURNISSEUR, api_base: `${urlModal(o.endpoint_url)}/v1`,
+      api_key_env_var: MODAL_VAR, api_style: 'openai', backend: 'generic' }]),
+    VIBE_MODELS: JSON.stringify([{ name: o.model, provider: MODAL_FOURNISSEUR, alias: MODAL_FOURNISSEUR,
+      display_name: 'Modal (IA du lab)' }]),
+    VIBE_ACTIVE_MODEL: MODAL_FOURNISSEUR,
+  };
+}
+// Le dossier DOIT être un tmpfs (type du système de fichiers, relu à chaque écriture) appartenant
+// à ce service, 0700 : sinon rien n'est écrit (la clé ne touchera jamais un disque).
+function dossierModalSur() {
+  try {
+    const st = fs.lstatSync(MODAL_DIR);
+    if (!st.isDirectory() || st.uid !== process.getuid() || (st.mode & 0o777) !== 0o700) return false;
+    return fs.statfsSync(MODAL_DIR).type === TMPFS_MAGIC;
+  } catch { return false; }
+}
+function ecritModal(contenu) {
+  // Création exclusive : fichier temporaire 0600 dans le même tmpfs, puis lien dur (EEXIST si une
+  // clé est déjà là, jamais écrasée).
+  const tmp = path.join(MODAL_DIR, `.recu-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'wx', 0o600);
+    fs.writeSync(fd, contenu); fs.fsyncSync(fd); fs.closeSync(fd); fd = null;
+    fs.linkSync(tmp, MODAL_FICHIER);
+    return 'ok';
+  } catch (e) {
+    return e && e.code === 'EEXIST' ? 'deja' : 'echec';
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* déjà fermé */ } }
+    try { fs.unlinkSync(tmp); } catch { /* absent */ }
+  }
+}
+function recoitModal(req, res) {
+  // Corps non lu tant que l'Origin n'est pas admise.
+  if (!origineAdmise(req)) { req.resume(); return json(res, 403, { error: 'origin' }); }
+  const morceaux = []; let taille = 0; let trop = false;
+  req.on('data', d => { taille += d.length; if (taille > MAX_CORPS) trop = true; else morceaux.push(d); });
+  req.on('error', () => {});
+  req.on('end', () => {
+    let corps = null;
+    const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (!trop && type === 'application/json') {
+      try { corps = JSON.parse(Buffer.concat(morceaux).toString('utf8')); } catch { corps = null; }
+    }
+    morceaux.length = 0;
+    if (!corps || typeof corps !== 'object' || Array.isArray(corps)) return json(res, 400, { error: 'invalid', field: 'body' });
+    const inconnu = Object.keys(corps).find(k => !MODAL_CHAMPS.includes(k));
+    if (inconnu !== undefined) return json(res, 400, { error: 'invalid', field: 'body' });
+    const endpoint = urlModal(corps.endpoint_url);
+    if (endpoint === null) return json(res, 400, { error: 'invalid', field: 'endpoint_url' });
+    if (typeof corps.key_id !== 'string' || !RE_MODAL_ID.test(corps.key_id)) return json(res, 400, { error: 'invalid', field: 'key_id' });
+    if (typeof corps.key_secret !== 'string' || !RE_MODAL_SECRET.test(corps.key_secret)) return json(res, 400, { error: 'invalid', field: 'key_secret' });
+    if (typeof corps.model !== 'string' || !RE_MODAL_MODELE.test(corps.model)) return json(res, 400, { error: 'invalid', field: 'model' });
+    if (modalPose()) return json(res, 409, { error: 'already_set', key_id: etatModal().key_id });
+    if (!dossierModalSur()) { log('clé Modal : dossier de réception absent ou non sûr, rien écrit'); return json(res, 500, { error: 'failed' }); }
+    const r = ecritModal(JSON.stringify({ endpoint_url: endpoint, key_id: corps.key_id, key_secret: corps.key_secret, model: corps.model }) + '\n');
+    if (r === 'deja') return json(res, 409, { error: 'already_set', key_id: etatModal().key_id });
+    if (r !== 'ok') { log('clé Modal : écriture impossible'); return json(res, 500, { error: 'failed' }); }
+    log('clé Modal reçue et rangée (valeur jamais journalisée)');
+    // Vibe lit son environnement au démarrage : un agent au repos, que personne ne regarde, est
+    // arrêté pour que la prochaine conversation parte sur Modal. Sinon, ce sera au prochain
+    // démarrage (arrêt d'inactivité, ou « réessayer » sur la page).
+    const a = agents.vibe;
+    if (a.proc && !a.demarrage && ![...clients].some(c => c.agent === a) && ![...a.convs.values()].some(c => c.running || c.loading)) {
+      a.arrete(); a.convs.clear();
+    }
+    json(res, 201, { ok: true, key_id: corps.key_id });
+  });
+}
+
 const serveur = http.createServer((req, res) => {
   let chemin;
   try { chemin = new URL(req.url, 'http://x').pathname; } catch { res.writeHead(400); return res.end(); }
+  if (chemin === ROUTE_MODAL) {
+    if (req.method === 'POST') return recoitModal(req, res);
+    if (req.method === 'GET' || req.method === 'HEAD') return json(res, 200, etatModal());
+    res.writeHead(405, { Allow: 'GET, HEAD, POST' }); return res.end();
+  }
   if (chemin === ROUTE_JETON) {
     if (req.method === 'POST') return recoitJeton(req, res);
     if (req.method === 'GET' || req.method === 'HEAD') return json(res, 200, etatJeton());

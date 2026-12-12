@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+# lab-modal — Mistral Vibe sur l'IA Modal de l'utilisateur, dans le terminal de l'espace
+# (chantier « modal-ia », contrat v2, I6).
+#
+#   lab-modal [vibe] [arguments de vibe…]   lance `vibe` sur le modèle Modal remis à l'espace
+#   lab-modal statut                        dit si une clé a été remise (jamais le secret)
+#
+# La clé est remise par le navigateur (lab-admin → « Modal dans mon espace ») au service de
+# l'espace, qui la range dans /run/lab-modal/key.json (tmpfs 0600, disparaît à la fermeture de
+# l'espace). Cette commande la lit et la passe à Vibe PAR L'ENVIRONNEMENT, exactement comme
+# l'écran de conversation (chat/server.js, envModal) :
+#   LAB_MODAL_API_KEY = « <key_id>.<key_secret> » (Modal accepte ce jeton de proxy en Bearer) ;
+#   VIBE_PROVIDERS / VIBE_MODELS / VIBE_ACTIVE_MODEL : couche « environnement » de Vibe, qui ne
+#   porte que le NOM de la variable de clé. ~/.vibe/config.toml et ~/.vibe/.env ne sont pas touchés.
+# ─────────────────────────────────────────────────────────────────────────────
+set -uo pipefail
+
+FICHIER="${LAB_MODAL_DIR:-/run/lab-modal}/key.json"
+NOM=lab-modal
+die() { printf 'lab-modal : %s\n' "$*" >&2; exit 1; }
+
+lit() { [[ -r "$FICHIER" ]] && jq -er --arg c "$1" '.[$c] | strings' "$FICHIER" 2>/dev/null; }
+valide() {
+  ENDPOINT="$(lit endpoint_url)" && ID="$(lit key_id)" && SECRET="$(lit key_secret)" && MODELE="$(lit model)" || return 1
+  [[ "$ENDPOINT" =~ ^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.modal\.(run|direct)$ ]] \
+    && [[ "$ID" =~ ^wk-[A-Za-z0-9]{8,128}$ && "$SECRET" =~ ^ws-[A-Za-z0-9]{8,128}$ ]] \
+    && [[ "$MODELE" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$ ]]
+}
+
+case "${1:-vibe}" in
+  -h|--help|aide)
+    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  statut|status)
+    if [[ ! -e "$FICHIER" ]]; then echo "Aucune clé Modal remise à cet espace (lab-admin → Services → « Modal dans mon espace »)."; exit 1; fi
+    valide || die "clé présente mais illisible"
+    printf 'Clé Modal remise : %s\nPoint d'"'"'accès : %s\nModèle : %s\n' "$ID" "$ENDPOINT" "$MODELE"; exit 0 ;;
+  vibe) [[ $# -gt 0 ]] && shift ;;
+  -*) ;;                               # options de vibe passées directement
+  *) die "commande inconnue « $1 » (lab-modal --help)" ;;
+esac
+
+[[ -e "$FICHIER" ]] || die "aucune clé Modal remise à cet espace (lab-admin → Services → « Modal dans mon espace »)"
+valide || die "clé présente mais illisible"
+# `export` puis `exec` : la clé n'apparaît dans aucune ligne de commande (ps).
+export LAB_MODAL_API_KEY="$ID.$SECRET"
+VIBE_PROVIDERS="$(jq -cn --arg n "$NOM" --arg b "$ENDPOINT/v1" \
+  '[{name: $n, api_base: $b, api_key_env_var: "LAB_MODAL_API_KEY", api_style: "openai", backend: "generic"}]')"
+VIBE_MODELS="$(jq -cn --arg n "$NOM" --arg m "$MODELE" '[{name: $m, provider: $n, alias: $n, display_name: "Modal (IA du lab)"}]')"
+export VIBE_PROVIDERS VIBE_MODELS VIBE_ACTIVE_MODEL="$NOM"
+unset ID SECRET
+exec vibe "$@"

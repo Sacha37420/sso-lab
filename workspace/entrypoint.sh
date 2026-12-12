@@ -23,6 +23,8 @@
 #   ~/.vibe/config.toml   entrée [[mcp_servers]] « lab » uniquement, par `vibe mcp add`
 #   ~/.local/share/code-server/extensions   au PREMIER démarrage seulement
 #
+#   (rien pour Modal : /run/lab-modal, tmpfs du moteur, est seulement vérifié — section « Clé Modal »)
+#
 # Ce qu'elle ne touche jamais : ~/.claude/.credentials.json, le reste de
 # ~/.claude.json, ~/.vibe/.env, ~/.gitconfig, ~/.config/gh, ~/.ssh, les
 # réglages de l'éditeur (~/.local/share/code-server/User).
@@ -247,6 +249,21 @@ if [[ -n "${LAB_GIT_AUTHOR_EMAIL:-}" && -z "$(git config --global user.email 2>/
 fi
 
 fi   # fin du mode projet (sections 1 à 4)
+
+# ── Clé Modal (chantier « modal-ia », contrat v2, I6) — les deux modes ───────
+# /run/lab-modal : tmpfs 0700 posé par le moteur, qui reçoit la clé remise par le navigateur
+# (service :8090, POST /api/modal-key). Ici, seulement vérifié : sans lui, l'espace démarre
+# normalement et le service refuse toute remise (il revérifie à chaque écriture — la clé ne
+# touche jamais un disque). Rien n'est écrit dans ~/.vibe : Vibe reçoit la configuration par
+# l'environnement de son processus (service :8090, ou commande `lab-modal` dans le terminal).
+MODAL_RUN=/run/lab-modal
+if [[ ! -e "$MODAL_RUN" ]]; then
+  warn "$MODAL_RUN absent : la remise de la clé Modal sera refusée (le moteur doit le monter en --tmpfs)"
+elif ! est_tmpfs "$MODAL_RUN" || [[ ! -w "$MODAL_RUN" || "$(stat -c %a "$MODAL_RUN")" != 700 ]]; then
+  warn "$MODAL_RUN n'est pas un tmpfs 0700 à l'uid $(id -u) : la remise de la clé Modal sera refusée"
+else
+  log "clé Modal : $MODAL_RUN prêt (tmpfs 0700)"
+fi
 
 if ecrit_conv; then log "disposition « conversation » : $CONV (dossier $WORK)"
 else err "disposition « conversation » non écrite ($CONV)"; echec=1; fi
