@@ -1582,6 +1582,24 @@ dossier vide avec un `.env` orphelin que rien ne déployait. Utilisé par `stora
 
 ---
 
+### Sites web de `pro-domicile` — GitHub Pages et assistant Modal (chantier `chantiers/pro-domicile-pages/`, 2026-12-13)
+
+Lot 19 de `pro-domicile` : éditeur GrapesJS, brouillon gardé dans l'app, « Publier » fait un commit
+dans **un dépôt public par site** du compte GitHub du professionnel, servi par GitHub Pages ;
+assistant sur **son** compte Modal (définition `lab-ai.json`, comme toute app à IA).
+
+- **Fiche oauth-hub `github-pages`** (« GitHub (sites publics) », migration `0006_seed_github_pages`) :
+  seconde application OAuth GitHub du lab, portée `read:user public_repo`, rappel
+  `https://<DOMAIN>/oauth-hub-api/api/callback/github-pages/`. Distincte de la fiche `github` : ne pas
+  élargir l'une pour servir l'autre. `pro-domicile` est dans les « Apps autorisées » (base) et dans
+  `OAUTH_HUB_AI_APPS`. Le jeton est redemandé à chaque publication, jamais gardé ni journalisé.
+- **Tout HTML ou CSS d'un site passe par `api/services/nettoyage.py`** (`nh3`) ; une règle modifiée
+  se reporte dans `api/tests/nettoyage_cas.json`, table commune avec le frontend.
+- GrapesJS est configuré sans requête externe (`cssIcons: ''`, `telemetry: false`) : ses boutons de
+  panneau portent donc des libellés texte, pas d'icônes.
+- **Non éprouvé** : publication réelle (création de dépôt, activation de Pages avec `public_repo`),
+  outils réels de l'assistant sur Modal.
+
 ### Périphériques de l'hôte — `peripheriques`
 
 `peripheriques` (Django + Angular, 8101 / 4216 ; flux tenus par `lab-media/`) donne accès, en direct et en relecture,
