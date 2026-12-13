@@ -32,16 +32,35 @@ MAX_BODY_PROMPT = 1024 * 1024
 # (relais-campagne v1, I1) la spec porte jusqu'à 512 Kio de texte UTF-8 ; échappé en JSON, un octet de contrôle
 # devient « \u0001 » (6 octets) : 3 Mio au pire, plus les petits champs. Sa taille réelle est jugée par le moteur.
 MAX_BODY_CAMPAIGN = 4 * 1024 * 1024
+# Au-delà de la borne d'une route, le reste du corps est lu et jeté, jusqu'à ceci ; plus loin, la
+# lecture s'arrête.
+DRAIN_MAX = 32 * 1024 * 1024
 
 
 def error_response(exc: LabError) -> JSONResponse:
     return JSONResponse(exc.body(), status_code=exc.status)
 
 
+async def read_capped(request: Request, limit: int) -> bytes | None:
+    """Corps brut lu par morceaux, ou None s'il dépasse `limit`. Au-delà de la borne, rien n'est gardé
+    en mémoire (`request.body()` gardait tout AVANT de comparer — et le webhook est ouvert sans jeton)."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size <= limit:
+            chunks.append(chunk)
+        else:
+            chunks.clear()
+            if size > limit + DRAIN_MAX:
+                break
+    return b"".join(chunks) if size <= limit else None
+
+
 def routes(engine: Engine) -> list[Route]:
     async def body(request: Request, limit: int = MAX_BODY) -> dict:
-        raw = await request.body()
-        if len(raw) > limit:
+        raw = await read_capped(request, limit)
+        if raw is None:
             raise LabError("invalid", "Corps de requête trop volumineux.")
         if not raw:
             return {}
@@ -270,8 +289,8 @@ def routes(engine: Engine) -> list[Route]:
 
     # ── sans appelant Keycloak ──────────────────────────────────────────────
     async def hook(request: Request) -> Response:
-        raw = await request.body()
-        if len(raw) > 5 * 1024 * 1024:
+        raw = await read_capped(request, 5 * 1024 * 1024)
+        if raw is None:
             return error_response(LabError("invalid", "Corps trop volumineux."))
         try:
             return JSONResponse(await engine.hook(

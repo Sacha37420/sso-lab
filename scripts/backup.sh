@@ -113,7 +113,7 @@ config_list() {
   cd "$ROOT" || return 1
   {
     find . -maxdepth 3 -name '.env' -not -path './.git/*' -not -path '*/node_modules/*' 2>/dev/null
-    for f in infra/dev-roles.env sso-lab/ldap/init.ldif .ports .devs .owners bbox.env ports.env \
+    for f in infra/dev-roles.env sso-lab/ldap/init.ldif .ports .devs .owners .delegations bbox.env ports.env \
              lab-media/registry.json .app-descriptions; do [[ -e "$f" ]] && echo "./$f"; done
     find . -maxdepth 3 \( -name '.keycloak-client-opts' -o -name '.keycloak-service-account-roles' -o -name '.no-autodeploy' \) \
          -not -path './.git/*' 2>/dev/null

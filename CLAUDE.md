@@ -656,7 +656,7 @@ de Keycloak, domaine, routeur, `~/edge-router/`) : `README.md` §1.2.
   `harem`, ni `e2e_member` dans `admins` (ils y étaient encore le 2026-11-08).
 - `install.sh` planifie la sauvegarde (`backup-cron.sh`) ; `lab-doctor.sh` fait le bilan.
 - **Rien de ce qui suit n'est dans un dépôt** — le perdre, c'est perdre le lab : tous les `.env`,
-  `infra/dev-roles.env`, `sso-lab/ldap/init.ldif`, `.ports`, `.devs`, `.owners`, `.lab-state/`
+  `infra/dev-roles.env`, `sso-lab/ldap/init.ldif`, `.ports`, `.devs`, `.owners`, `.delegations`, `.lab-state/`
   (clés de déploiement, comptes d'envoi), `~/edge-router/`, `~/lab-work/`, et les volumes Docker.
   `OAUTH_HUB_ENCRYPTION_KEY` en fait partie. Tout cela est dans la sauvegarde nocturne (section
   « Sauvegardes ») ; elle ne remplace pas la procédure de restauration, qui n'est pas automatisée.
@@ -1710,7 +1710,7 @@ conteneurs `lab-media` (MediaMTX), `lab-media-auth` (mini-service d'authentifica
   découvert (`devices.speakers.hp-jack`, prise jack de la carte mère, `plughw:CARD=PCH,DEV=0` —
   carte nommée, pas numérotée ; mixeur `PCH Master` remis à 80 % et activé par le lecteur à chaque
   démarrage, il était à 0 % coupé). Chemin `speaker/hp-jack`, préfixe de `peripheriques`. **Seule
-  publication WebRTC (WHIP) ouverte du lab** : sur `speaker/*` uniquement, relayée au hook de l'app
+  publication WebRTC (WHIP) ouverte du lab** avec les chemins `"whip": true` (plus bas) : sur `speaker/*` uniquement, relayée au hook de l'app
   (échec fermé) ; WHIP partout ailleurs et RTSP sur `speaker/*` restent refusés ; **personne ne lit
   `speaker/*`** sauf le lecteur de la capture (RTSP), jamais enregistré, un seul publieur
   (`overridePublisher: no` — le second reçoit 201 puis est fermé : MediaMTX consulte le hook avant
@@ -1745,8 +1745,8 @@ conteneurs `lab-media` (MediaMTX), `lab-media-auth` (mini-service d'authentifica
   publie, en aucun protocole), lecture relayée, jamais enregistré, un seul publieur ; le
   publieur est expulsable par son app (`/v1/sessions/webrtc/<id>/kick`). Clé d'app
   `"read_hook_env": true` : l'URL du hook vient de `LAB_MEDIA_APP_<NOM>_HOOK_URL` (`.env`), pour
-  une app dont l'adresse ne doit pas figurer dans ce dépôt — le relais part alors en **https par
-  l'adresse publique** (certificat vérifié). Le relais pose la clé en `?key=` **et** en en-tête
+  une app dont l'adresse ne doit pas figurer dans ce dépôt — le relais part alors par l'adresse
+  publique, **à poser en https** (certificat vérifié ; le code accepte aussi http, à éviter). Le relais pose la clé en `?key=` **et** en en-tête
   `X-Lab-Media-Key`. Poser registre et `.env` **avant** de recréer `auth` : l'ancienne image
   refuse ces clés, la nouvelle refuse une clé `.env` manquante — dans les deux cas plus rien ne
   s'authentifie. Essais : `auth/tests/test_whip.py`, contrôles WP1-WP15 de `verify.sh`.
@@ -1755,7 +1755,7 @@ conteneurs `lab-media` (MediaMTX), `lab-media-auth` (mini-service d'authentifica
   `… up -d --no-deps auth capture` (webcams coupées ~15 s). Ne pas recréer `media` par la même
   occasion : son image vient d'une autre étape du Dockerfile.
 - Vérification rejouable sans matériel : `bash lab-media/verify.sh` (sources synthétiques, deux
-  apps fictives, 149 contrôles dont multi-caméras sur faux matériel). MediaMTX écrit l'URL du hook, donc sa clé, dans son journal quand
+  apps fictives, 234 contrôles au 2026-11-27, dont multi-caméras sur faux matériel). MediaMTX écrit l'URL du hook, donc sa clé, dans son journal quand
   le hook est injoignable : limite connue.
 
 ---
@@ -1894,6 +1894,7 @@ pour le chemin réel, toujours passer par `registry_app_dir`.
 | `robot-lab` | `Sacha37420/robot-lab` | Django + Angular (+ `engine/` Playwright) | 8094 / 4212 |
 | `storage` | `Sacha37420/storage` | Django + Angular | 8093 / 4211 |
 | `test-video` | `Sacha37420/test-video` | Django + Angular | 8102 / 4217 |
+| `pro-domicile` | `Sacha37420/pro-domicile` | Django + Angular | 8103 / 4218 |
 | `traitement-de-fichiers-compils` | `Sacha37420/traitement-de-fichiers-compils` | Django + Angular | 8089 / 4207 |
 
 > `lab-admin` et `lab-mcp` font partie du cadriciel : ils restent à la racine, jamais dans
