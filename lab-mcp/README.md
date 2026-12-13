@@ -302,9 +302,9 @@ Préalables : l'image `lab-workspace:latest` construite (`workspace/`), et `lab-
 | `LAB_RELAIS_UIDS` | `relais` — comptes admis par le client Keycloak `lab-relais` (CSV ; chacun doit être inscrit dans `.devs`) ; passée par le compose |
 | `LAB_GIT_ALLOW_FILE=1` | origines git en `file://` — **tests uniquement**, absent du compose, signalé au démarrage |
 
-Seules `LAB_WS_IMAGE`, `LAB_WS_MAX`, `LAB_WS_IDLE_MIN`, `LAB_PREVIEW_TTL_H` et `LAB_PG_MAX` passent
-de `lab-mcp/.env` au conteneur (`docker-compose.yml:47-51`) ; les autres gardent leur défaut tant
-que le compose ne les transmet pas (relu le 2026-11-08).
+Seules `LAB_WS_IMAGE`, `LAB_WS_MAX`, `LAB_WS_IDLE_MIN`, `LAB_PREVIEW_TTL_H`, `LAB_PG_MAX` et
+`LAB_RELAIS_UIDS` passent de `lab-mcp/.env` au conteneur (`docker-compose.yml:47-55`) ; les autres
+gardent leur défaut tant que le compose ne les transmet pas (relu le 2026-12-12).
 
 État écrit par le moteur dans `<LAB_STATE_DIR>` : `deploy-keys/<app>` (+`.pub`, 600) et
 `auto-deploy/<app>.json` (secret du webhook, 600).
@@ -331,6 +331,10 @@ que le compose ne les transmet pas (relu le 2026-11-08).
   joue les tests du moteur seul, puis un essai Docker réel (conteneurs `zz-conc-mcp*`, `docker inspect`) ;
 - `tests/test_relais.py` et `tests/relais/` — délégations et relais (`API.md` §3.11) : `bash lab-mcp/tests/relais/run.sh`
   joue chaque refus sur un écart provoqué et le chemin nominal, moteur seul, doubles, réseau fermé ;
+- `tests/test_auto.py` et `tests/auto/` — tâches de nuit (`API.md` §3.12) : `bash lab-mcp/tests/auto/run.sh`
+  (≈ 30 s), moteur seul contre un faux `auto.sh` (`tests/auto/faux_auto.py`), réseau fermé ;
+- `tests/test_registry_urls.py` — liens d'un projet lus dans les labels Caddy : `python3 lab-mcp/tests/test_registry_urls.py`
+  (bibliothèque standard seule) ;
 - `tests/pgadmin_check.py` — ce qu'un pgAdmin par dev contient et accepte, par son API ;
 - `tests/test_seed.py` et `tests/seed/` — graine de création (`seed` de `POST /projects` et de
   `create_app`, `labmcp/seed.py`) : `bash lab-mcp/tests/seed/run.sh` joue chaque refus de validation

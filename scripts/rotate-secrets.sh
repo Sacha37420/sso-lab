@@ -40,8 +40,9 @@ done
 
 [[ -f "$SSO_ENV" ]] || die "Fichier introuvable : $SSO_ENV"
 command -v jq >/dev/null || die "jq requis."
-docker ps --format '{{.Names}}' | grep -qx openldap || die "Conteneur 'openldap' non démarré."
-docker ps --format '{{.Names}}' | grep -qx keycloak || die "Conteneur 'keycloak' non démarré."
+_up="$(docker ps --format '{{.Names}}')"   # pas de tube vers grep -q sous pipefail (SIGPIPE)
+grep -qx openldap <<< "$_up" || die "Conteneur 'openldap' non démarré."
+grep -qx keycloak <<< "$_up" || die "Conteneur 'keycloak' non démarré."
 
 env_val(){ grep -E "^$1=" "$SSO_ENV" 2>/dev/null | head -1 | cut -d= -f2-; }
 gen_pass(){ LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 50; }

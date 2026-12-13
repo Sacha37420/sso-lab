@@ -409,7 +409,8 @@ X-Lab-Media-Key: <clé de hook de l'app>
   la chaîne ; un chemin qu'elle ne connaît pas ⇒ refus. Un chemin d'un périphérique oublié
   n'arrive jamais au hook.
 - Le corps est celui de MediaMTX, **octet pour octet**. `action` vaut `read`, ou `publish`
-  pour une parole sur un haut-parleur (ci-dessous) : aucune autre publication, ni l'API, la
+  pour une parole sur un haut-parleur ou une publication sur un chemin `"whip": true` (ci-dessous) :
+  aucune autre publication, ni l'API, la
   relecture et les métriques de MediaMTX ne parviennent à l'app (`lab-media-auth` les tranche
   lui-même).
 - **Haut-parleur (chantier haut-parleur, I2)** : une demande de publication WHIP sur un

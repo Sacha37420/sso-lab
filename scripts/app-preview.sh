@@ -348,7 +348,7 @@ GITENV=(env -i "PATH=$PATH" "HOME=$TMP" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_N
         GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 "GIT_CEILING_DIRECTORIES=$TMP")
 GITOPTS=(-c core.fsmonitor=false -c core.untrackedCache=false -c core.hooksPath=/dev/null
          -c core.excludesFile=/dev/null -c core.quotePath=false -c core.sparseCheckout=false
-         -c index.sparse=false -c core.splitIndex=false -c safe.directory=*)
+         -c index.sparse=false -c core.splitIndex=false -c 'safe.directory=*')
 "${GITENV[@]}" git init -q --bare "$TMP/git" > /dev/null 2>&1 || fail source "préparation de la liste des fichiers impossible"
 _idx="$WORK/.git/index"
 if [[ -f "$_idx" && ! -L "$_idx" && ! -L "$WORK/.git" && "$(stat -c %s "$_idx" 2>/dev/null || echo 0)" -le 67108864 ]]; then

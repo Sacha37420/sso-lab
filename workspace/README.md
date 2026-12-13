@@ -283,7 +283,7 @@ Les deux agents travaillent dans `/work/<app>`, avec l'environnement de l'espace
 | `GET /healthz` | `200 {"ok": true}` |
 | `GET /activity` | `200 {"last_activity_ms": <époque en ms>}` — voir ci-dessous ; `0` tant qu'il ne s'est rien passé |
 | `GET /` | la page de Vibe ; `?agent=claude` rend une page fixe « Claude se parle dans VS Code : rouvrez depuis lab-admin, bouton « Claude » » (lien `../`) ; un `open` d'un autre agent que `vibe` reçoit l'erreur `agent_inconnu` |
-| `GET /app.js`, `/style.css` | ses deux fichiers |
+| `GET /app.js`, `/style.css`, `/conception.css` | ses fichiers |
 | WebSocket `/ws` | le fil de la conversation. **403** si l'`Origin` ne désigne pas l'hôte public (`X-Forwarded-Host`, à défaut `Host`), ou s'il est absent |
 
 Toutes les URL émises sont relatives (`style.css`, `app.js`, `ws`, `../` pour l'éditeur).

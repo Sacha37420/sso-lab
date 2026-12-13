@@ -600,7 +600,7 @@ sont ici.
 
 ### lab-mcp — moteur
 
-État : en service ; les 34 routes correspondent à `API.md` ; pas de TODO dans le code [C].
+État : en service ; 66 routes (65 sous `/mcp/api` + `/mcp/healthz`), toutes dans `API.md` (relu le 2026-12-13) ; pas de TODO dans le code [C].
 
 - [x] **M1 · P3** : doc vraie (bandeau d'`API.md` corrigé le 2026-11-01 ; reste le README).
       2026-11-08 (secteur C, branche de la nuit) : bandeau d'`API.md` juste ; README corrigé (`LAB_PREVIEW_TTL_H`
@@ -629,7 +629,7 @@ sont ici.
 État : `server.js` de 145 lignes, fonctionne ; pas de README.
 
 - [ ] **R1 · P1 · ⚙** : enfermer le runner (§ 1, point 1). Test : un spec piège qui lit `/mnt/dev/sso-lab/.env` et joint Internet échoue, et `run-all` reste vert.
-- [ ] **R2 · P2** :
+- [ ] **R2 · P2** (relu le 2026-12-13 : `init: true`, nom validé, `testMatch`, README faits ; reste Playwright) :
   - `init: true` (zombies Chromium) ;
   - nom d'app validé (`lib/resolve-app.js:27`, `path.join` sans contrôle) ;
   - `testMatch: cloisonnement.spec.ts` (aujourd'hui tout `e2e/` est joué) ;
@@ -640,7 +640,7 @@ sont ici.
 
 ### lab-media — flux audio et vidéo
 
-État : la brique la mieux prouvée (`verify.sh` à 149 contrôles, tests unitaires).
+État : la brique la mieux prouvée (`verify.sh` à 234 contrôles au 2026-11-27, tests unitaires).
 
 - [ ] **LM1 · P3** (2026-11-01 : capture réelle notée prouvée, réglages du lab dans le README ; restent H.264 en navigateur, l'archivage de §5 et de `BASCULE.md`) :
   - 2026-11-08 (secteur C) : « 3 webcams / 8 i/s » est au README (l. 95), capture réelle notée prouvée

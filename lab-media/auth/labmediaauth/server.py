@@ -395,7 +395,8 @@ class ControlHandler(_Base):
         parts = [p for p in url.path.split('/') if p]
         try:
             handled = self.dispatch(app, method, parts, query)
-        except (OSError, http.client.HTTPException) as exc:
+        except (OSError, http.client.HTTPException, ValueError, TypeError) as exc:
+            # ValueError/TypeError : réponse de MediaMTX inattendue (JSON illisible, pageCount…).
             log('control', app=app.name, method=method, route=url.path, status=502,
                 reason=f'MediaMTX injoignable ({type(exc).__name__})')
             return self.error(502, 'media_unavailable', 'Serveur média injoignable.')

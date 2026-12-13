@@ -133,9 +133,10 @@ contrôles, même objet rendu, même erreur. Correspondance :
 | `auto` / `auto_journal` / `auto_pause_*` / `auto_calendrier_*` / `auto_exclus_put` / `auto_rotation_put` / `auto_token_put` / `auto_demande_post` / `auto_prompts` / `auto_prompt_put` / `auto_prompt_delete` | `GET /auto` · `GET /auto/passages/<id>/journal` · `PUT`/`DELETE /auto/pause` · `PUT`/`DELETE /auto/calendrier` · `PUT /auto/exclus` · `PUT /auto/rotation/<tache>` · `PUT /auto/jetons/<cible>` · `POST /auto/demandes` · `GET /auto/prompts` · `PUT`/`DELETE /auto/prompts/<nom>` | — (nuits, §3.12) |
 
 Conventions de l'entrée web :
-- corps de requête et de réponse en JSON (`Content-Type: application/json`) ; corps de requête ≤ 256 Ko
-  (≤ 4 Mo pour `POST /projects`, qui peut porter une graine ; ≤ 4 Mio pour `POST /relais/campaign`, qui
-  peut porter une spécification) ;
+- corps de requête et de réponse en JSON (`Content-Type: application/json`) ; corps de requête ≤ 256 Kio
+  (≤ 20 Mio pour `POST /projects`, qui peut porter une graine de 1 600 000 caractères échappés en JSON ;
+  ≤ 1 Mio pour `PUT /auto/prompts/<nom>` ; ≤ 4 Mio pour `POST /relais/campaign`, qui peut porter une
+  spécification ; ≤ 5 Mio pour `POST /hooks/github/<app>`) — au-delà : `400 invalid` (`labmcp/web.py`) ;
 - **tout succès est un `200`** avec un objet JSON (jamais de tableau nu), sauf `POST /me/smtp` qui
   rend `201` (§3.8), `POST /auto/demandes` et `POST /relais/campaign` qui rendent `202` (§3.12, §3.11) ;
 - `GET /mcp/healthz` → `{"ok": true}`, sans jeton (sonde de vie ; ne dit rien des scripts ni de
@@ -292,8 +293,8 @@ groupe absent de cette liste.
 ```json
 {"devs": [{"uid": "hassan", "is_superuser": false, "projects": 2, "workspace": {"open": false}}]}
 ```
-`?as=<uid>` vaut pour `GET /me` et `GET /projects`, et nulle part ailleurs : le superutilisateur
-atteint déjà directement tout `/projects/<app>…`.
+`?as=<uid>` vaut pour `GET /me`, `GET /projects` et `GET /me/smtp` (lecture, §3.8), et nulle part
+ailleurs : le superutilisateur atteint déjà directement tout `/projects/<app>…`.
 
 ### 3.2 Projets (G4, G5, G9)
 
@@ -735,7 +736,10 @@ jeton `abt_` par vie de conteneur » sans exception (le jeton, en tmpfs, part av
 laisse aucun conteneur tourner hors de la surveillance d'inactivité.
 
 #### `GET /ws-auth` ✅ — appelée par la passerelle (espaces **et** pgAdmin), pas par lab-admin
-`200` (laisser passer), `302` + `Set-Cookie` (ticket échangé), `401` (refus).
+`200` (laisser passer), `302` + `Set-Cookie` (ticket échangé), `401` (refus, avec `reason`).
+Sans jeton Keycloak, et joignable aussi depuis Internet par le Caddy du lab (`/mcp/*`) : en-têtes
+`X-Lab-Ws-Kind`, `X-Lab-Ws-Uid`, `X-Forwarded-Uri` et `Cookie` fournis par l'appelant. Rien n'y entre
+sans ticket ni cookie valides, mais `reason` distingue « espace fermé » de « session absente ».
 La décision ne dépend pas du chemin demandé : l'éditeur (`/ws/<uid>/…`) et la conversation
 (`/ws/<uid>/_chat/…`) posent la même question (sorte `ws`, même cookie `lab_ws_<uid>`,
 `Path=/ws/<uid>/`). Le chemin ne sert qu'à choisir le retour après l'échange d'un ticket, entre deux

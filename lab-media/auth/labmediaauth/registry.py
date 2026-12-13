@@ -43,12 +43,12 @@ import json
 import re
 from dataclasses import dataclass, field
 
-NAME_RE = re.compile(r'^[a-z][a-z0-9-]{0,39}$')
+NAME_RE = re.compile(r'^[a-z][a-z0-9-]{0,39}\Z')
 SEGMENT = r'[a-z0-9][a-z0-9_-]{0,63}'
-PATH_RE = re.compile(rf'^{SEGMENT}(/{SEGMENT}){{0,5}}$')
-SECRET_RE = re.compile(r'^[A-Za-z0-9_-]+$')
-DURATION_RE = re.compile(r'^[1-9][0-9]{0,5}(s|m|h|d)$')
-PULL_RE = re.compile(r'^rtsps?://[^\s"\'\\]+$')
+PATH_RE = re.compile(rf'^{SEGMENT}(/{SEGMENT}){{0,5}}\Z')
+SECRET_RE = re.compile(r'^[A-Za-z0-9_-]+\Z')
+DURATION_RE = re.compile(r'^[1-9][0-9]{0,5}(s|m|h|d)\Z')
+PULL_RE = re.compile(r'^rtsps?://[^\s"\'\\]+\Z')
 MIN_SECRET = 16
 HOOK_URL_RE = re.compile(r'^https?://[^\s?#]+$')
 
