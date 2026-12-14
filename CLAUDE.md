@@ -1529,6 +1529,22 @@ Contrat (I1–I6, v7.1) : `chantiers/modal-ia/CONTRAT.md` ; mode d'emploi : `oau
   /ws/<uid>/_chat/api/modal-key`, sans `Authorization`) ; rangée dans le tmpfs 0700 `/run/lab-modal`
   posé par le moteur dans les deux modes ; Vibe la reçoit par l'environnement (`lab-modal` au
   terminal). Claude n'est jamais branché sur Modal.
+- **Calcul hors IA : sorte `recon3d`** (chantier `chantiers/atelier-3d-modal/`, 2026-12-14). Le catalogue d'oauth-hub
+  accepte une sorte sans modèle Hugging Face : `colmap-openmvs-l4` (COLMAP + OpenMVS compilés CUDA dans le build Modal,
+  base CUDA épinglée par empreinte ; `hf_repo`/`revision`/`size_b` refusés pour elle). Gabarit
+  `modal/kinds/recon3d/app.py` : API **asynchrone** (créer, déposer, lancer, suivre, rapatrier, supprimer — contrat I3),
+  serveur CPU + fonction GPU L4 lancée par `spawn()`, volume et dict de l'environnement. Délai de `modal deploy` **5 400 s**
+  pour cette sorte (premier build réel : 32 min ; l'exécuteur ne fait rien d'autre pendant ce temps). `lab_ai.py` n'a pas
+  changé : le client des travaux longs est `atelier-3d/backend/api/lab_ai_jobs.py`, propre à l'app.
+  Pièges : le build Modal n'a pas de GPU — OpenMVS exige `-DCUDA_CUDA_LIBRARY=<stub de l'image devel>`, et le gabarit
+  refuse un binaire installé qui garderait un RPATH vers `stubs/` ; démarrage à froid du GPU ≈ 4 min (image devel).
+- **atelier-3d** (même chantier) : la reconstruction calcule sur le Modal **du lanceur** (`Job.params['sub']`, jamais
+  l'email), refusée **avant** toute création de Job sans activation prête (le mode « Photos client » reste sans Modal) ;
+  une reconstruction par utilisateur, hors du verrou global des autres jobs ; file Celery `reconstruction` servie par un
+  4ᵉ conteneur `atelier-3d-worker-distant` (deux workers sur la même base : `worker_ready` ne libère que les jobs de ses
+  propres files). L'image n'a plus COLMAP/OpenMVS (12,6 → 10,1 Go) ; retirer leurs paquets apt retirait aussi
+  `libopengl0`, dont les greffons PLY de pymeshlab ont besoin (seul un `ldd` contre `apt-get install -s` l'a montré).
+  Mesure : 96 photos en 7 min contre 73 sur le CPU du lab, mêmes photos placées, maillage 3 fois moins dense (à juger).
 - **restauration** (constats du chantier) : une commande publique n'est lisible qu'avec son jeton
   (`X-Commande-Jeton`, empreinte seule en base) — les commandes antérieures au 2026-12-12 ne sont plus
   consultables publiquement, voulu ; le robot fournisseur sort par un proxy local qui refuse toute
@@ -1903,6 +1919,9 @@ pour le chemin réel, toujours passer par `registry_app_dir`.
 > `peripheriques` n'a plus de service `media/` depuis le 2026-10-11 : la caméra, le micro et les
 > enregistrements sont tenus par la brique `lab-media/` du cadriciel (section « Flux audio et
 > vidéo »). L'app ne décide plus que des droits.
+
+> `atelier-3d` a un **quatrième conteneur**, `atelier-3d-worker-distant` (file Celery `reconstruction`) : il ne
+> calcule rien, il suit les reconstructions faites sur le Modal de l'utilisateur (voir « IA du lab — Modal »).
 
 > `robot-lab` a un **troisième service**, `engine/` (Node + Playwright + `ws`, port 8095) : le
 > navigateur qu'il pilote est isolé là, jamais dans l'image Django — même règle que `runner/`.
