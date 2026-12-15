@@ -82,6 +82,14 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+    # Convention `django-angular@3` (contrat socle-v3 I1, I2) — ne pas changer dans une app :
+    # erreurs 400/409 normalisées (api/erreurs.py), décimaux rendus en chaîne (api/rendu.py),
+    # listes paginées `{count, next, previous, results}` (api/pagination.py).
+    'EXCEPTION_HANDLER': 'api.erreurs.gestionnaire',
+    # JSON seulement, DEBUG compris : pas de rendu navigable de DRF (ses fichiers statiques ne
+    # sont pas servis par le gabarit ; la documentation de l'API est /api/docs/, en DEBUG).
+    'DEFAULT_RENDERER_CLASSES': ['api.rendu.RenduJSON'],
+    'DEFAULT_PAGINATION_CLASS': 'api.pagination.Pagination',
 }
 
 # ── Keycloak ───────────────────────────────────────────────────────────────────

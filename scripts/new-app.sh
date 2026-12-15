@@ -567,9 +567,22 @@ EXPOSE 8000
 # gunicorn.conf.py (fourni par le gabarit).
 # enregistrer_ia (chantier modal-ia) : publie la définition IA de l'app (backend/lab-ai.json) auprès
 # d'oauth-hub ; son échec ne bloque jamais le démarrage, celui de migrate si.
+EOF
+  # Gabarit django-angular (socle v3, contrat socle-v3 I4) : le worker de la file de tâches en
+  # base (api/taches, commande « worker ») tourne à côté de gunicorn, relancé s'il s'arrête ;
+  # registre vide, il dort 60 s entre deux passages. Le gabarit django-only n'a pas de file.
+  if [[ "${2:-}" == "worker" ]]; then
+    cat >> "$1/Dockerfile" << 'EOF'
+# worker : file de tâches de fond en base (socle v3), relancé s'il s'arrête.
+CMD ["sh", "-c", "python manage.py migrate --no-input && { python manage.py enregistrer_ia || true; } && (while true; do python manage.py worker; sleep 5; done &) && exec gunicorn -c gunicorn.conf.py config.wsgi:application"]
+EOF
+    ok "Dockerfile Django (avec worker)"
+  else
+    cat >> "$1/Dockerfile" << 'EOF'
 CMD ["sh", "-c", "python manage.py migrate --no-input && { python manage.py enregistrer_ia || true; } && exec gunicorn -c gunicorn.conf.py config.wsgi:application"]
 EOF
-  ok "Dockerfile Django"
+    ok "Dockerfile Django"
+  fi
 }
 
 dockerfile_angular() {
@@ -1261,6 +1274,11 @@ if [[ -d "$_RULES_TMPL" ]]; then
         "$_RULES_TMPL/$_rf" > "$APP_DIR/$_rf"
   done
   ok "FEUILLE_DE_ROUTE.md, CLAUDE.md, AGENTS.md (règles de développement)"
+  # Socle v3 (contrat socle-v3) : description des conventions de l'API, lue par les IA du projet.
+  if [[ "$APP_TYPE" == "4" && -f "$DEV_DIR/_templates/django-angular/SOCLE.md" ]]; then
+    cp "$DEV_DIR/_templates/django-angular/SOCLE.md" "$APP_DIR/SOCLE.md"
+    ok "SOCLE.md (conventions de l'API, django-angular@3)"
+  fi
 else
   err "Gabarit des règles introuvable ($_RULES_TMPL) — une app sans feuille de route ne serait pas déployable."
 fi
@@ -1344,7 +1362,7 @@ case "$APP_TYPE" in
   # ── 4) Django + Angular ──────────────────────────────────────────────────────
   4)
     mkdir -p "$APP_DIR/backend" "$APP_DIR/frontend"
-    dockerfile_django        "$APP_DIR/backend"
+    dockerfile_django        "$APP_DIR/backend" worker
     requirements_django      "$APP_DIR/backend"
     dockerfile_angular       "$APP_DIR/frontend" "${APP_NAME}-frontend"
     nginx_conf_angular       "$APP_DIR/frontend" "$APP_NAME"
