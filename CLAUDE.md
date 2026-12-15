@@ -431,6 +431,16 @@ Le cadriciel suit la même discipline : toute tâche de plusieurs lots a son `to
   `scripts/app-test.sh <app>` dessus, puis `up -d --no-build` — c'est l'ordre du chemin à portes.
   `setup2.sh` sur une app historique commence au contraire par `clean2.sh` (arrêt, volumes non
   externes supprimés) et laisse l'app coupée pendant tout le build.
+- **Socle `django-angular@3`** (2026-12-15, chantier `chantiers/socle-v3/`, étape 3 d'App Builder v3) : le
+  gabarit Django + Angular fournit erreurs 400/409 normalisées (`api/erreurs.py`, `Conflit`, codes 409 fermés,
+  état interdit ⇒ 409 `etat`), décimaux toujours rendus en chaîne (`api/rendu.py`, `api/reponses.donnees`),
+  pagination par défaut, file de tâches en base (`api/taches`, `TacheFond.owner_sub`, worker lancé par le `CMD`
+  du Dockerfile de `new-app.sh`), `core/erreurs.ts` et `core/types-api.ts` côté frontend ; description
+  `_templates/django-angular/SOCLE.md`, copiée dans le projet. **Apps nouvelles seulement** : aucune app
+  existante n'a été touchée. Banc du gabarit : copie jetable + `ESSAI_IMAGE=pro-domicile-backend
+  chantiers/tests/essai.sh test-video` (`test-video-backend` n'a pas `requests`). Pièges : `close_old_connections()`
+  dans un `TestCase` ferme la transaction du test (le simuler) ; un spec Node qui importe
+  `@angular/common/http` exige `import '@angular/compiler'` en tête.
 - **Un lanceur de tests qui a besoin d'options le dit dans `FEUILLE_DE_ROUTE.md`** (section
   « Commande de test ») : `peripheriques` et `storage` exigent `--settings=config.settings_test`,
   sans quoi leurs tests prennent le `.env` de service et échouent. Les services du cadriciel

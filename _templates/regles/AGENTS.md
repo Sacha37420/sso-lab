@@ -99,6 +99,30 @@ elle dépend, demande ses réglages, puis la déploie. Règles complètes : `mod
   par l'image. Le journal du déploiement le dit.
 - Le déploiement refuse une description invalide ou un script déclaré absent ou sans `--check`.
 
+## Conventions de l'API — socle `django-angular@3` (ne pas réinventer)
+
+Projets Django + Angular. Le gabarit fournit ces conventions une fois pour toutes ; une route ou une
+page les suit, sans en écrire une variante. Détail : `SOCLE.md` à la racine du projet.
+
+- **Commande de test** : celle de la section « Commande de test » de `FEUILLE_DE_ROUTE.md`, recopiée
+  telle quelle. N'en écris jamais une autre (pas de `--settings`, pas d'option ajoutée).
+- **Erreurs** : lève, ne construis pas de corps à la main. Saisie fausse ⇒ `ValidationError` (400,
+  `{"champ": ["message"]}`, `non_field_errors` hors champ). Saisie juste mais refusée ⇒
+  `raise Conflit(message)` de `api/erreurs.py` (409 `{"detail", "code"}`) ; **un objet dans un état
+  qui interdit l'écriture (clos, payé, gelé…) ⇒ `Conflit(message, code='etat')`, jamais un 400.**
+  Suppression d'un objet référencé, doublon en base : 409 rendus d'eux-mêmes.
+- **Montants et décimaux** : `DecimalField` avec sa précision ; dans l'API, un décimal est **toujours
+  une chaîne** (`"40.00"`), jamais un nombre. Une route qui rend un dict passe par
+  `api.reponses.donnees(...)` ou un sérialiseur, jamais par un `float`.
+- **Listes** : paginées par défaut (`{count, next, previous, results}`, `?page=`, `?taille=` ≤ 200).
+- **Tâches de fond** : `api/taches` (file en base, `@tache`, `lancer`), déclarées dans
+  `api/taches/definitions.py` ; le worker tourne déjà dans le conteneur. Une tâche garde le `sub` de
+  l'utilisateur (`owner_sub`), jamais son email ni son jeton. Pas de Celery ni de Redis sans une raison
+  écrite dans la feuille de route. Dans un test, appelle `executer_en_attente()`.
+- **Frontend** : types communs dans `core/types-api.ts` (`Page<T>`, `Decimal`), messages d'erreur par
+  `core/erreurs.ts` (`messageErreur`, `erreursParChamp`, `conflit`) — jamais un message tiré à la main
+  d'une `HttpErrorResponse`.
+
 ## Règles de code tenues par le gabarit — ne pas les défaire
 
 - **Aucune route ne rend la liste des comptes** (pas d'annuaire) : `/api/me/` suffit.
