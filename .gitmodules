@@ -54,3 +54,7 @@
 	path = deploiement/pro-domicile
 	url = https://github.com/Sacha37420/pro-domicile.git
 	update = none
+[submodule "deploiement/anniversaire"]
+	path = deploiement/anniversaire
+	url = https://github.com/Sacha37420/anniversaire.git
+	update = none

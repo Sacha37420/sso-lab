@@ -1904,6 +1904,7 @@ pour le chemin réel, toujours passer par `registry_app_dir`.
 
 | Dossier | Dépôt | Type | Ports |
 |---|---|---|---|
+| `anniversaire` | `Sacha37420/anniversaire` (privé) | Django + Angular | 8104 / 4219 |
 | `analyse-lora` | `Sacha37420/analyse-lora` | Django + Angular | 8086 / 4204 |
 | `app-builder` | `Sacha37420/app-builder` | Django + Angular | 8087 / 4205 |
 | `arbre-genealogique` | `Sacha37420/arbre-genealogique` | Django + Angular | 8090 / 4208 |
@@ -1922,6 +1923,12 @@ pour le chemin réel, toujours passer par `registry_app_dir`.
 | `test-video` | `Sacha37420/test-video` | Django + Angular | 8102 / 4217 |
 | `pro-domicile` | `Sacha37420/pro-domicile` | Django + Angular | 8103 / 4218 |
 | `traitement-de-fichiers-compils` | `Sacha37420/traitement-de-fichiers-compils` | Django + Angular | 8089 / 4207 |
+
+> `anniversaire` (2026-12-19) est une **page publique sans compte** : son frontend n'initialise pas
+> Keycloak, et seules `GET /api/invitation/` et `PUT /api/reponses/<invite>/` sont ouvertes (invités
+> fermés dans `api/evenement.py`, champs validés, 120 écritures/min) ; le reste de l'API garde le
+> verrou du gabarit. Exemption du test de cloisonnement déclarée dans sa feuille de route. Dépôt privé :
+> la page porte une adresse et des prénoms.
 
 > `lab-admin` et `lab-mcp` font partie du cadriciel : ils restent à la racine, jamais dans
 > `deploiement/` (`app-relocate.sh` les refuse).
