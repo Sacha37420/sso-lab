@@ -19,7 +19,8 @@ const prefixe = new URL(URL_WS).pathname;
   const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
   page.on('request', r => {
     const u = new URL(r.url());
-    if (u.origin === origine && !u.pathname.startsWith(prefixe)) res.horsPrefixe.push(u.pathname);
+    // blob: = mémoire du navigateur, jamais le réseau ; Playwright 1.65 signale ceux des Workers.
+    if (u.protocol !== 'blob:' && u.origin === origine && !u.pathname.startsWith(prefixe)) res.horsPrefixe.push(u.pathname);
   });
   page.on('response', r => {
     if (r.url().startsWith(origine) && r.status() >= 400) res.erreurs.push(`${r.status()} ${new URL(r.url()).pathname}`);
