@@ -38,10 +38,32 @@ test.beforeAll(() => {
   }
 });
 
-/** Remplit le formulaire de login Keycloak standard et soumet. */
+/**
+ * Remplit le formulaire de login Keycloak standard et soumet.
+ *
+ * Les mots de passe ne sont tapés que si la page affichée a été SERVIE par
+ * Keycloak : une app peut dessiner chez elle un faux formulaire aux mêmes
+ * identifiants. On se fie à la réponse de navigation, vue par le navigateur, et
+ * pas à page.url(), qu'une page change à sa guise (history.pushState). Un second
+ * onglet ouvert par l'app est refusé aussi : même origine, il lirait la saisie.
+ */
 async function loginAt(page: Page, username: string, password: string): Promise<void> {
+  const realm = `${new URL(APP_URL).origin}/auth/realms/`;
+  let served = '';
+  page.on('response', (r) => {
+    if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) served = r.url();
+  });
+  const mustBeKeycloak = () => {
+    if (!served.startsWith(realm) || page.context().pages().length !== 1) {
+      throw new Error('Formulaire de connexion non servi par Keycloak : identifiants non saisis.');
+    }
+  };
   await page.goto(APP_URL);
+  await page.locator('#username').waitFor();
+  await page.waitForLoadState();
+  mustBeKeycloak();
   await page.locator('#username').fill(username);
+  mustBeKeycloak();
   await page.locator('#password').fill(password);
   await page.locator('#kc-login').click();
 }

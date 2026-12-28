@@ -139,7 +139,7 @@ Les 16 failles F1 à F16 du contrat sont corrigées et **en service** ; tout est
 - [x] **F8** conciergerie, **F9** craft-lab, **F10** lab-admin : voir leurs feuilles de route.
 - [x] **F11** : Keycloak 26.8.1 en `start --optimized` sur PostgreSQL. La console et le realm `master` ne sont plus servis.
       Retour arrière clos et gel levé le 2026-11-11 (CLAUDE.md, « Keycloak 26 »).
-- [x] **F13, en partie** : `e2e_member` n'est plus dans `admins`. Le runner monte toujours tout le dépôt (R1 ouvert).
+- [x] **F13, en partie** : `e2e_member` n'est plus dans `admins`. Le runner ne monte plus le dépôt depuis le 2026-12-28 (R1).
 - [x] **F14 / W1** : `lab-workspace:latest` en Node 22 (`workspace/verify.sh` 293/293). Un espace déjà ouvert garde l'ancienne image.
 - [x] **F15** : bail fixe `192.168.1.50` pour le serveur sur la Freebox.
 - [x] **F16** : secret du compte de service d'arbre-genealogique régénéré.
@@ -151,7 +151,7 @@ Les 16 failles F1 à F16 du contrat sont corrigées et **en service** ; tout est
       tdfc s'installe par `npm ci` ; `create-app-client.sh` masque toujours les secrets de son résumé ;
       carte « console Keycloak » retirée de lab-admin.
 - [ ] Ouverts, hors de ce chantier :
-  - le runner monte tout le dépôt (R1) ;
+  - ~~le runner monte tout le dépôt (R1)~~ (réglé le 2026-12-28) ;
   - GitHub App pour oauth-hub ;
   - `manage-users` de restauration à restreindre par les permissions fines de Keycloak 26 ;
   - `code-server`, `carto-ogc` : clients confidentiels, joker retiré, mais aucun PKCE ;
@@ -207,7 +207,7 @@ robot-lab, craft-lab et analyse-lora.
 Aujourd'hui seuls `sacha` et des comptes synthétiques développent ; ces points deviennent
 exploitables dès l'arrivée d'un tiers dans `developers`.
 
-1. **P1 [C] Le runner exécute du code écrit par un développeur avec tous les secrets à portée.**
+1. **P1 [C] Le runner exécute du code écrit par un développeur avec tous les secrets à portée.** *(Réglé le 2026-12-28, voir R1.)*
    - Il monte tout le dépôt (`runner/docker-compose.yml:33`, `${HOST_DEV_ROOT}:/mnt/dev:ro`), donc tous les `.env`, dont `sso-lab/.env`.
    - Il exécute le `frontend/e2e/*.spec.ts` du dépôt du développeur : `validate-app.sh` n'en vérifie que la présence.
    - Il reçoit `E2E_MEMBER_PASSWORD`, alors que `e2e_member` est dans `admins`, donc entre dans `/code`.
@@ -628,8 +628,8 @@ sont ici.
 
 État : `server.js` de 145 lignes, fonctionne ; pas de README.
 
-- [ ] **R1 · P1 · ⚙** : enfermer le runner (§ 1, point 1). Test : un spec piège qui lit `/mnt/dev/sso-lab/.env` et joint Internet échoue, et `run-all` reste vert.
-- [ ] **R2 · P2** (relu le 2026-12-13 : `init: true`, nom validé, `testMatch`, README faits ; reste Playwright) :
+- [x] **R1 · P1 · ⚙** (2026-12-28 : réseau fermé, aucun dépôt ni secret, relais ; banc `runner/tests/run.sh`) : enfermer le runner (§ 1, point 1). Test : un spec piège qui lit `/mnt/dev/sso-lab/.env` et joint Internet échoue, et `run-all` reste vert.
+- [x] **R2 · P2** (terminé le 2026-12-28 : Playwright 1.65.2) :
   - `init: true` (zombies Chromium) ;
   - nom d'app validé (`lib/resolve-app.js:27`, `path.join` sans contrôle) ;
   - `testMatch: cloisonnement.spec.ts` (aujourd'hui tout `e2e/` est joué) ;
