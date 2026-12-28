@@ -9,7 +9,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY playwright.config.ts server.js relay.js ./
+COPY playwright.config.ts server.js relay.js parcours.js parcours.config.ts parcours-connexion.ts ./
 COPY lib ./lib
 
 # Le code reste à root : le processus ne peut pas se réécrire.

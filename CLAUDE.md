@@ -325,8 +325,23 @@ tests) est inchangé et l'essai n'y écrit rien. Contrat et rapports : `chantier
 - **Données à part** : schéma `<slug>__essai` dans la base du propriétaire (un slug d'app ne
   contient jamais `__`), gardé d'un essai à l'autre et supprimé par `app-remove.sh`. C'est une
   séparation de données, pas une barrière : le rôle `dev_<uid>` possède aussi ses autres schémas.
-- **Un essai n'a ni le compte de service de l'app** (donc pas ses fichiers dans `storage`) **ni son
-  compte d'envoi d'email**, ne publie aucun port, et n'existe pas sans domaine (HTTP local).
+- **Un essai a son infra jetable** (2026-12-28, chantier `chantiers/essai-infra/`, issue #40) : compte de
+  service `dev-<uid>-admin` **sans aucun rôle** (jamais celui de l'app, ni son double `LAB_AI_SERVICE_CLIENT_*`,
+  qui fuyait jusque-là dans l'essai d'une app neuve) et, si l'app appelle `storage`, un service `lab-storage` de
+  l'essai : image de `storage-backend` en service, SQLite et fichiers dans un volume du projet `dev-<uid>`,
+  droits recopiés de `storage/.env` pour cette app seule. `/storage-api` est réécrit en
+  `/dev-<uid>-storage-api` dans la copie. `lab-storage` est ajouté au Compose **après** le contrôle de sûreté :
+  ne pas l'y soumettre ni laisser un dépôt poser ce nom. `down` supprime fichiers et compte de service, pas le
+  schéma `__essai`. Restent absents : rôles d'administration du realm (restauration, peripheriques), IA Modal.
+- **Parcours connectés** (`scripts/app-preview-e2e.sh`, outil `preview_e2e`, `lab-essai parcours`) :
+  scénarios `frontend/e2e/parcours/*.spec.ts` du dossier de travail, joués sur l'essai. Ce code n'est **pas de
+  confiance** : conteneur jetable de l'image du runner, **jamais `lab-runner`**, réseau interne, seule sortie
+  `caddy:443`. **Compte jetable par `partialImport`, jamais par `POST /users`** : l'annuaire est `WRITABLE` avec
+  `syncRegistrations`, un compte créé par l'API s'écrirait dans LDAP. Ses groupes ne sortent que par un mapper
+  posé sur le seul client `dev-<uid>` : son jeton ne vaut rien ailleurs. Verdict **indicatif**, jamais une
+  porte de déploiement.
+- Un essai n'a pas le compte d'envoi d'email de l'app, ne publie aucun port, et n'existe pas sans
+  domaine (HTTP local).
 - **Les adresses du lab de l'essai (Keycloak, émetteur des jetons, serveur) sont recalculées**
   comme `reset_url.sh` les calcule, jamais reprises du `.env` de service : un projet **jamais
   déployé** garde dans ce `.env` les valeurs fictives du gabarit (`KEYCLOAK_PUBLIC_URL=
@@ -347,7 +362,8 @@ tests) est inchangé et l'essai n'y écrit rien. Contrat et rapports : `chantier
   d'app écrit en dur ailleurs que dans `docker-compose.yml`, `nginx.conf` et `nginx-entrypoint.sh`
   n'est pas réécrit ; le superutilisateur ne peut construire l'essai d'un autre que par le MCP ou
   l'API, pas depuis l'interface.
-- Essais rejouables : `bash scripts/tests/preview/run.sh`, `bash lab-mcp/tests/preview/run.sh`,
+- Essais rejouables : `bash scripts/tests/preview/run.sh`, `bash scripts/tests/essai-infra/run.sh` (Keycloak,
+  annuaire et Caddy jetables), `bash lab-mcp/tests/preview/run.sh`,
   `WS_IMAGE=lab-workspace:latest bash workspace/verify.sh`.
 - **Non éprouvé** : le parcours complet par un développeur réel (bouton de lab-admin ou
   `lab-essai` dans un espace ouvert, avec un vrai jeton d'espace).
@@ -1833,8 +1849,9 @@ copiable sans adaptation.
 active refusé aussi (le contournement historique : un authentificateur `Cookie` court-circuite un
 flow mal structuré, cf. section « Verrou 1 » plus haut). **N'ajoutez pas d'autre fichier de test
 E2E** dans une app sans d'abord mettre à jour cette section — le runner ne joue que ce nom précis.
-Seule exception : `storage/frontend/e2e/gestes.spec.ts` (25 gestes), joué à la main par
-`jouer-gestes.sh` avec `E2E_GESTES=1`, jamais par le moteur.
+Deux exceptions : `storage/frontend/e2e/gestes.spec.ts` (25 gestes), joué à la main par
+`jouer-gestes.sh` avec `E2E_GESTES=1`, jamais par le moteur ; et `frontend/e2e/parcours/*.spec.ts`, les
+scénarios propres à une app, joués sur l'adresse d'essai seulement (voir « Adresse d'essai »).
 
 ### Architecture
 

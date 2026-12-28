@@ -175,7 +175,7 @@ class Faux:
         with self.verrou:
             self.appels.append(nom)
             s = self.scenario
-            if s == "outil_inconnu" or nom not in ("preview_deploy", "preview_status", "preview_stop", "job_status", "whoami"):
+            if s == "outil_inconnu" or nom not in ("preview_deploy", "preview_status", "preview_stop", "preview_e2e", "job_status", "whoami"):
                 return None
             if nom == "whoami":
                 return {"uid": "alice"}
@@ -200,6 +200,21 @@ class Faux:
                     raise ErreurMoteur("job_exists", "Un job est déjà en file ou en cours pour ce projet.", job_id=en_cours[0].ident)
                 job = self._nouveau_job()
                 return {"job_id": job.ident, "kind": "preview", "app": self.app, "state": "queued", "jobs_ahead": 0}
+            if nom == "preview_e2e":
+                if s == "parcours_sans_essai":
+                    raise ErreurMoteur("no_preview", "L'adresse d'essai ne montre pas ce projet.")
+                rate = s == "parcours_ko"
+                tests = [{"title": "accueil", "status": "PASSED", "message": "", "page": "", "duration_ms": 9}]
+                if rate:
+                    tests.append({"title": "ajout", "status": "FAILED", "message": "m", "page": "- heading \"Oups\"", "duration_ms": 9})
+                resultat = {"ok": not rate, "step": "parcours", "verdict": "ko" if rate else "ok",
+                            "summary": f"1/{len(tests)} parcours réussi(s)", "tests": tests}
+                if s == "parcours_refuse":
+                    resultat = {"ok": False, "step": "source", "error": "scénarios absents ou refusés", "reasons": ["raison un"]}
+                vue = {"kind": "preview_e2e", "app": self.app, "state": "succeeded" if resultat["ok"] else "failed", "terminal": True,
+                       "log": ["ligne de parcours"], "log_lines_total": 1, "result": resultat}
+                self.jobs["parcours"] = type("Fini", (), {"cran": 0, "ident": "parcours", "etat": "succeeded", "vue": lambda _s, _t: vue})()
+                return {"job_id": "parcours", "kind": "preview_e2e", "app": self.app, "state": "queued", "jobs_ahead": 0}
             if nom == "preview_status":
                 if s == "status_failed":        # contrat v2
                     raise ErreurMoteur("failed", "La sortie du script d'essai est inexploitable.")

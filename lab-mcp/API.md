@@ -126,6 +126,7 @@ contrôles, même objet rendu, même erreur. Correspondance :
 | `workspace_open` / `workspace_close` | `POST` / `DELETE /projects/<app>/workspace` | — |
 | `job` | `GET /jobs/<id>` | `job_status` |
 | `preview_deploy` / `preview_status` / `preview_stop` | `POST` / `GET` / `DELETE /projects/<app>/preview` | `preview_deploy` / `preview_status` / `preview_stop` |
+| `preview_e2e` | `POST /projects/<app>/preview/e2e` | `preview_e2e` |
 | `smtp_status` | — | `smtp_status` |
 | `delegations` / `delegation_put` / `delegation_delete` | `GET /delegations` · `PUT` / `DELETE /delegations/<app>/<uid>` | — (relais, §3.11) |
 | `relais` / `relais_stop` / `relais_resume` / `relais_observe` | `GET /relais` · `POST /relais/stop` · `POST /relais/resume` · `POST /relais/observe` | — (relais, §3.11) |
@@ -168,7 +169,8 @@ reformulé. Entrée MCP : le même objet, en JSON, dans le texte de l'erreur d'o
 | `github_not_linked` | 409 | compte GitHub non relié dans oauth-hub | `connect_url` |
 | `github_scope` | 409 | liaison GitHub sans la portée `repo` | `connect_url` parfois |
 | `busy` | 423 | verrou de déploiement occupé (code 75 d'I4) sur une action synchrone — réessayer | — |
-| `job_exists` | 409 | un job est déjà en file ou en cours pour ce projet (les jobs d'essai `preview` ne comptent qu'entre eux, §3.9) | `job_id` |
+| `job_exists` | 409 | un job est déjà en file ou en cours pour ce projet (les jobs d'essai `preview` et `preview_e2e` ne comptent qu'entre eux, §3.9) | `job_id` |
+| `no_preview` | 409 | parcours demandés alors que l'adresse d'essai ne montre pas ce projet : construire d'abord son essai (§3.9) | — |
 | `no_workspace` | 409 | essai demandé pour un projet qui n'a pas de dossier de travail : ouvrir d'abord son espace | — |
 | `queue_full` | 429 | 8 jobs en attente sur le lab | — |
 | `workspace_limit` | 429 | `LAB_WS_MAX` espaces déjà ouverts | `open`, `max` |
@@ -207,7 +209,7 @@ appartienne à l'appelant (ou que l'appelant soit le superutilisateur) — sinon
 `essai` ; seuls les projets de `deploiement/` se délèguent ; **aucune délégation n'a d'effet pendant
 une suspension** (§3.11). Sur un projet qui lui est délégué, un délégué peut appeler, par son jeton
 Keycloak (web ou MCP), **et seulement** : `project`, `logs`, `env_list`, `run_tests`, `job`, `commits`,
-`preview_deploy`, `preview_status`, `preview_stop`, `workspace_open`, `workspace_close`,
+`preview_deploy`, `preview_status`, `preview_stop`, `preview_e2e`, `workspace_open`, `workspace_close`,
 `open_ticket` (`scope: "app"`). Toute autre opération sur ce projet (`deploy`, `env_get`, `env_set`,
 `env_unset`, `sql`, `smtp_status`, `PUT …/smtp`, `PUT …/auto-deploy`…) rend `404 not_found` avec le
 **même** `detail` qu'un projet inconnu ; un projet non délégué aussi. La délégation est relue à chaque
@@ -935,6 +937,15 @@ du lab. Erreurs : `404 not_found`, `403`/`409 not_initialized`, **`423 busy`** (
 le verrou, ou un essai est en cours de construction — réessayer ; pendant un build l'arrêt n'est pas
 mis en attente, il serait joué après lui), `503 unavailable`, `500 failed`.
 
+#### `POST /projects/<app>/preview/e2e` 🟡 (chantier « essai-infra » ; banc `scripts/tests/essai-infra/run.sh`) — **sans corps** → ticket de job
+Joue les **parcours** du projet (`frontend/e2e/parcours/*.spec.ts` de son dossier de travail, non commités
+compris) sur son adresse d'essai, connecté avec un compte jetable membre des groupes requis.
+`{"job_id", "kind": "preview_e2e", "app", "state": "queued", "jobs_ahead": 0}` ; résultat : §4. Mêmes
+droits que `POST …/preview`. Erreurs : celles de `POST …/preview`, plus **`409 no_preview`** (l'adresse ne
+montre pas ce projet, ou l'essai ne tourne pas). `409 job_exists` : un essai se construit ou des parcours
+se jouent déjà pour ce projet. Verdict **indicatif** : le code jugé et le code qui juge viennent du même
+dossier ; aucun déploiement n'en dépend.
+
 #### Terme d'un essai
 Le moteur démonte seul (`app-preview.sh down`) :
 - un essai **échu** : `LAB_PREVIEW_TTL_H` heures après `built_at` ;
@@ -1402,7 +1413,7 @@ Le traitement (I3) est fait par l'hôte ; son résultat apparaît dans `GET /aut
 ```json
 {
   "job_id": "d359abbb4186de01",
-  "kind": "deploy",                 // "create" | "deploy" | "tests" | "tests_all" | "preview"
+  "kind": "deploy",                 // "create" | "deploy" | "tests" | "tests_all" | "preview" | "preview_e2e"
   "app": "mon-app",
   "state": "running",               // "queued" | "running" | "succeeded" | "failed"
   "terminal": false,                // true pour "succeeded" et "failed" : arrêter d'interroger
@@ -1463,6 +1474,15 @@ présent, éventuellement vide. Aucun autre champ (pas d'`exit_code`).
 | `lock` | verrou du lab occupé trop longtemps — rien n'a été lancé |
 | `interne` | le script s'est arrêté sans dernière ligne `RESULTAT=`, ou elle est illisible, ou incohérente (autre développeur ou autre projet que ceux demandés, succès annoncé avec un code d'échec, état illisible ou adresse vide après un succès annoncé). **Jamais un succès** |
 
+**`preview_e2e`** (essai-infra, §3.9) — `step` vaut `parcours` tant que le job tourne.
+```json
+{"ok": false, "step": "parcours", "verdict": "ko", "summary": "1/2 parcours réussi(s)", "error": "1/2 parcours réussi(s)",
+ "tests": [{"title": "ajouter une note", "status": "FAILED", "message": "…", "page": "- heading \"Mes notes\"…", "duration_ms": 5100}]}
+```
+`ok: true` seulement si **tous** les scénarios ont réussi (`status` : `"PASSED" | "FAILED" | "SKIPPED"` ; un
+scénario sauté n'est pas réussi). `page` : contenu de la page à l'instant de l'échec, sinon vide. Rien n'a pu être
+joué : même forme d'échec que `preview` (`source` : aucun scénario, ou fichier refusé), sans `verdict`.
+
 **`tests_all`** (v11) — voir `POST /tests/run-all`, §3.5.
 
 **`tests`** — étape : `cloisonnement`
@@ -1482,13 +1502,13 @@ Autre échec (runner injoignable…) : `{"ok": false, "step": "cloisonnement", "
   connexion). L'initialisation ne se fait que par lab-admin.
 - **Jeton d'espace de travail** (`labws_…`, variable `LAB_MCP_TOKEN` dans l'espace) : vaut son dev,
   **limité au projet ouvert**, et aux outils `whoami`, `status`, `logs`, `env_list`, `env_set`,
-  `env_unset`, `deploy`, `run_tests`, `job_status`, (v8) **`sql`**, (v9) `smtp_status`, (v11) `env_get` et (essai-dev) `preview_deploy`, `preview_status`, `preview_stop` — même exécution que pour le dev :
-  rôle `dev_<uid>` du propriétaire, schéma du projet. `tools/list` n'annonce à ce jeton **que ces quinze
+  `env_unset`, `deploy`, `run_tests`, `job_status`, (v8) **`sql`**, (v9) `smtp_status`, (v11) `env_get` et (essai-dev) `preview_deploy`, `preview_status`, `preview_stop`, `preview_e2e` — même exécution que pour le dev :
+  rôle `dev_<uid>` du propriétaire, schéma du projet. `tools/list` n'annonce à ce jeton **que ces seize
   outils** ; un autre outil appelé quand même : `forbidden` ; tout autre projet : `not_found`. Il
   meurt à la fermeture de l'espace et au redémarrage du moteur.
 - (relais, I3) **Jeton d'espace d'un délégué** (`ws-<délégué>`) : `whoami`, `status`, `logs`,
-  `env_list`, `run_tests`, `job_status`, `preview_deploy`, `preview_status`, `preview_stop` **seulement**
-  (neuf outils, et `tools/list` n'annonce que ceux-là) ; tout autre outil : `403 forbidden` (même
+  `env_list`, `run_tests`, `job_status`, `preview_deploy`, `preview_status`, `preview_stop`, `preview_e2e` **seulement**
+  (dix outils, et `tools/list` n'annonce que ceux-là) ; tout autre outil : `403 forbidden` (même
   `detail` que ci-dessus). La délégation est **revérifiée à chaque appel** : retirée ou suspendue ⇒
   `401 unauthorized` « Jeton d'espace de travail inconnu ou révoqué (espace fermé ?). », même si le
   conteneur n'est pas encore fermé.

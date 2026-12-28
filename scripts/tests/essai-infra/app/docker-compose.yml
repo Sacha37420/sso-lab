@@ -1,0 +1,24 @@
+networks:
+  sso-net: {external: true, name: sso-lab_sso-net}
+  dev-net: {external: true, name: dev-net}
+services:
+  backend:
+    build: ./backend
+    container_name: mon-app-backend
+    env_file: .env
+    ports: ["18000:8000"]
+    networks: [sso-net, dev-net]
+    labels:
+      caddy: "${DOMAIN}"
+      caddy.handle_path: "/mon-app-api/*"
+      caddy.handle_path.reverse_proxy: "{{upstreams 8000}}"
+  frontend:
+    build: ./frontend
+    container_name: mon-app-frontend
+    environment: {DOMAIN: "${DOMAIN:-}", KEYCLOAK_CLIENT_ID: "${KEYCLOAK_CLIENT_ID:-}"}
+    ports: ["14000:80"]
+    networks: [sso-net]
+    labels:
+      caddy: "${DOMAIN}"
+      caddy.handle_path: "/mon-app/*"
+      caddy.handle_path.reverse_proxy: "{{upstreams 80}}"

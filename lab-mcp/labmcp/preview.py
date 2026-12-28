@@ -169,6 +169,31 @@ def up(obj: dict, uid: str, app: str, code: int) -> dict | None:
             if isinstance(reasons, list) else []}
 
 
+def e2e(obj: dict, uid: str, app: str, code: int) -> dict:
+    """Résultat d'`app-preview-e2e.sh <uid> <app>` → résultat du job. `ok` n'est vrai que si TOUS les
+    scénarios ont réussi ; « rien n'a pu être joué » est un échec d'étape, jamais un verdict."""
+    if obj.get("ok") is not True:
+        return up(obj, uid, app, code) or {}
+    cases = obj.get("cases")
+    if obj.get("uid") != uid or obj.get("app") != app or obj.get("verdict") not in ("ok", "ko") \
+            or not isinstance(cases, list) or not cases or not all(isinstance(c, dict) for c in cases):
+        raise Incoherent("le résultat ne parle pas des parcours demandés")
+    if (obj["verdict"] == "ok") != (code == 0):
+        raise Incoherent(f"verdict « {obj['verdict']} » avec le code de sortie {code}")
+    tests = [{"title": str(c.get("title") or "")[:300],
+              "status": c.get("status") if c.get("status") in ("PASSED", "FAILED", "SKIPPED") else "FAILED",
+              "message": str(c.get("message") or "")[:3000], "page": str(c.get("page") or "")[:4000],
+              "duration_ms": c.get("duration_ms") if isinstance(c.get("duration_ms"), (int, float)) else None}
+             for c in cases[:200]]
+    passed = sum(1 for t in tests if t["status"] == "PASSED")
+    ok = obj["verdict"] == "ok" and passed == len(tests)
+    summary = f"{passed}/{len(tests)} parcours réussi(s)"
+    out = {"ok": ok, "step": "parcours", "verdict": "ok" if ok else "ko", "summary": summary, "tests": tests}
+    if not ok:
+        out["error"] = summary
+    return out
+
+
 def down(obj: dict, uid: str, code: int) -> bool:
     """Résultat de `down <uid>` : y avait-il quelque chose à arrêter ?"""
     if code != 0 or obj.get("ok") is not True or obj.get("uid") != uid or not isinstance(obj.get("stopped"), bool):

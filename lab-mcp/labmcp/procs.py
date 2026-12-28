@@ -36,6 +36,7 @@ ALLOWED_SCRIPTS = frozenset({
     "app-smtp.sh", "app-restart.sh",
     # essai-dev : adresse d'essai d'un développeur (up/down lancés PAR lab-lock.sh, status sans verrou)
     "app-preview.sh",
+    "app-preview-e2e.sh",
     # modules (contrat modules v1, I2) : catalogue, plan, préparation, réglages, sélection — et les
     # partages de groupe de storage, rejoués après chaque module installé par le moteur
     "lab-modules.sh", "storage-shares.sh",

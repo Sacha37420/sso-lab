@@ -30,7 +30,7 @@ développeur. Ces règles s'imposent à toute IA comme à tout humain. Les règl
 - Le serveur MCP **`lab`** est déjà déclaré. Outils disponibles pour ce projet : `whoami`,
   `status`, `logs`, `env_list` / `env_get` / `env_set` / `env_unset`, `deploy`, `run_tests`, `job_status`,
   `sql` (ta base, schéma de ce projet), `smtp_status` (quel compte d'envoi d'email est rattaché),
-  `preview_deploy` / `preview_status` / `preview_stop` (l'adresse d'essai, voir plus bas).
+  `preview_deploy` / `preview_status` / `preview_e2e` / `preview_stop` (l'adresse d'essai, voir plus bas).
 - **Pousse, puis appelle `deploy`.** Seul un commit présent sur GitHub est déployable. Suis le
   job avec `job_status` jusqu'au bout et lis le résultat des tests.
 - Les tests backend passent **avant** la mise en service : s'ils sont rouges, rien n'est déployé.
@@ -55,6 +55,15 @@ développeur. Ces règles s'imposent à toute IA comme à tout humain. Les règl
   crée-y les données dont tu as besoin, n'attends pas d'y retrouver celles de l'app.
 - Une seule adresse par développeur : construire l'essai d'un autre projet remplace le précédent.
   Elle est réservée aux groupes requis du projet, et démontée d'office après quelques heures.
+- **Il a aussi son compte de service et son `storage`**, jetables : les appels de l'app à `storage`
+  marchent, sur un espace vide, supprimé avec l'essai (sa base, elle, reste : un fichier d'un essai
+  précédent n'est plus là). Le compte de service n'administre rien : une fonction qui crée des comptes
+  ou gère des groupes y répond 403, et l'IA Modal n'y est pas disponible.
+- **Prouve un écran par un parcours** : écris un scénario Playwright dans `frontend/e2e/parcours/<sujet>.spec.ts`,
+  construis l'essai, puis lance l'outil MCP **`preview_e2e`** ou **`lab-essai parcours`**. Il est joué connecté,
+  dans un vrai navigateur, avec un compte jetable ; en cas d'échec tu reçois le contenu de la page. Modifier un
+  scénario ne demande pas de reconstruire l'essai ; modifier l'app, si. Corrige l'app, pas le scénario,
+  quand c'est l'app qui a tort.
 - Un essai refusé l'est pour une raison affichée (contrôle de sûreté, build) : corrige-la, ne la
   contourne pas. L'essai ne publie aucun port et n'envoie aucun email.
 

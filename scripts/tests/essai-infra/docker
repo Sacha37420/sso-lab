@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Double de `docker` pour le banc : même commande, mais tout `compose up` d'un essai part sur les
+réseaux du banc, avec des étiquettes que le Caddy EN SERVICE ne lit pas (zzcaddy), et fait
+confiance à l'autorité du Caddy du banc. Les scripts éprouvés, eux, ne sont pas modifiés."""
+import json, os, sys
+REAL, args = "/usr/bin/docker", sys.argv[1:]
+if args[:1] == ["compose"] and "up" in args and "-f" in args and args[args.index("-f") + 1].endswith(".lab-essai.compose.json"):
+    i = args.index("-f") + 1
+    with open(args[i]) as fh:
+        model = json.load(fh)
+    for net in model.get("networks", {}).values():
+        net["name"] = {"dev-net": "zz-ei-dev", "sso-lab_sso-net": "zz-ei-sso"}[net["name"]]
+    for svc in model["services"].values():
+        svc["labels"] = {("zz" + k if k.startswith("caddy") else k): v for k, v in (svc.get("labels") or {}).items()}
+        env = svc.get("environment") or {}
+        env = dict(e.partition("=")[::2] for e in env) if isinstance(env, list) else dict(env)
+        svc["environment"] = {**env, "SSL_CERT_FILE": "/banc-ca.crt", "REQUESTS_CA_BUNDLE": "/banc-ca.crt"}
+        svc.setdefault("volumes", []).append({"type": "bind", "source": os.environ["HOME"] + "/ca.crt", "target": "/banc-ca.crt", "read_only": True})
+    args[i] += ".banc"
+    with open(args[i], "w") as fh:
+        json.dump(model, fh)
+os.execv(REAL, [REAL] + args)

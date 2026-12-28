@@ -47,7 +47,7 @@ from .auth import RELAIS_CLIENT_ID, Authenticator, Caller
 from .config import Config
 from .errors import LabError
 from .github import Github, GithubError, parse_repo_url
-from .jobs import Job, JobManager, QueueFull
+from .jobs import Job, JobManager, QueueFull, PREVIEW_KINDS
 from .oauthhub import HubError, OAuthHub
 from .registry import Registry, valid_app, valid_uid
 from .access import Access
@@ -79,15 +79,16 @@ MODULES_JOB_TIMEOUT = 6 * 3600     # plusieurs déploiements à la suite ; un se
 # (v11) `env_get` : lire la valeur d'une de SES variables, une à la fois.
 # (essai-dev) `preview_*` : l'adresse d'essai se construit depuis l'espace (commande `lab-essai`).
 WS_OPS = frozenset({"me", "project", "logs", "env_list", "env_get", "env_set", "env_unset", "deploy", "run_tests",
-                    "job", "sql", "smtp_status", "preview_deploy", "preview_status", "preview_stop"})
+                    "job", "sql", "smtp_status", "preview_deploy", "preview_status", "preview_stop",
+                    "preview_e2e"})
 
 # (relais, I3) Ce qu'un DÉLÉGUÉ peut faire sur un projet qui lui est délégué — par son jeton Keycloak
 # (entrée web ou MCP) ; et par le jeton de SON espace. Toute autre opération : `not_found` (projet
 # indistinct d'un projet inconnu) ou, pour le jeton d'espace, `forbidden` (comme aujourd'hui).
 DELEGATE_OPS = frozenset({"project", "logs", "env_list", "run_tests", "job", "commits", "preview_deploy",
-                          "preview_status", "preview_stop", "workspace_open", "workspace_close", "open_ticket"})
+                          "preview_status", "preview_stop", "preview_e2e", "workspace_open", "workspace_close", "open_ticket"})
 WS_DELEGATE_OPS = frozenset({"me", "project", "logs", "env_list", "run_tests", "job", "preview_deploy",
-                             "preview_status", "preview_stop"})
+                             "preview_status", "preview_stop", "preview_e2e"})
 SUPERUSER_ONLY = "Réservé au superutilisateur."
 RELAIS_REASON_MAX = 200
 STATE_MAX = 256 * 1024
@@ -393,7 +394,7 @@ class Engine:
             if active:
                 raise LabError("job_exists", "Une installation de modules est déjà en file ou en cours.",
                                job_id=active.id)
-        active = None if kind == "modules" else self.jobs.active_for(app, preview=(kind == "preview"))
+        active = None if kind == "modules" else self.jobs.active_for(app, preview=(kind in PREVIEW_KINDS))
         if active:
             what = f"pour « {app} »" if app else "(lancement de tous les tests de cloisonnement)"
             raise LabError("job_exists", f"Un job est déjà en file ou en cours {what}.", job_id=active.id)
@@ -1083,7 +1084,7 @@ class Engine:
 
     def _preview_job(self, uid: str) -> Job | None:
         """Job d'essai en file ou en cours pour l'adresse de ce développeur."""
-        for job in self.jobs.active("preview"):
+        for job in [j for kind in PREVIEW_KINDS for j in self.jobs.active(kind)]:
             if self._preview_targets.get(job.id, self.registry.app_owner(job.app)) == uid:
                 return job
         return None
@@ -1177,6 +1178,46 @@ class Engine:
         if len(self._preview_targets) > 200:      # borné : seuls les jobs encore connus comptent
             for job_id in [j for j in self._preview_targets if self.jobs.get(j) is None]:
                 self._preview_targets.pop(job_id, None)
+        return ticket
+
+    async def op_preview_e2e(self, c: Caller, app: str) -> dict:
+        """(essai-infra) Joue les parcours du dossier de travail sur l'essai en service, connecté, dans un
+        navigateur isolé. Tout est dans `scripts/app-preview-e2e.sh`. Le verdict vient du code testé :
+        il est rendu, jamais enregistré ni lu par un déploiement."""
+        self._app(c, app)
+        uid = self._worker(c, app)
+        if not os.path.isfile(os.path.join(self.cfg.scripts, "app-preview-e2e.sh")):
+            raise LabError("unavailable", "scripts/app-preview-e2e.sh n'est pas installé sur ce lab.")
+        st = await self._preview_status(uid)
+        if st["state"] not in ("running", "degraded") or st["app"] != app:
+            raise LabError("no_preview", f"L'adresse d'essai ne montre pas « {app} » : construisez d'abord son essai.")
+        cfg = self.cfg
+
+        async def work(job: Job) -> dict:
+            async with self._preview_gate():
+                job.add_line(f"══ [lab-mcp] étape « parcours » — scénarios de {app} sur l'essai dev-{uid}")
+                seen = {"last": ""}
+
+                def on_line(line: str) -> None:
+                    if line.strip():
+                        seen["last"] = line.strip()
+                    if not line.startswith(preview.PREFIX):
+                        job.add_line(line)
+
+                argv = procs.script(cfg, "lab-lock.sh") + procs.script(cfg, "app-preview-e2e.sh") + [uid, app]
+                code, _, err = await procs.run(argv, procs.base_env(cfg, cfg.job_lock_timeout), cwd=cfg.root,
+                                               timeout=cfg.job_lock_timeout + 600, on_line=on_line)
+                if code == procs.LOCK_BUSY and not seen["last"].startswith(preview.PREFIX):
+                    return {"ok": False, "step": "lock", "reasons": [], "error": "verrou de déploiement toujours occupé — "
+                                                                                "rien n'a été joué, recommencez plus tard"}
+                try:
+                    return preview.e2e(preview.parse(seen["last"]), uid, app, code)
+                except preview.Incoherent as exc:
+                    return {"ok": False, "step": "interne", "reasons": [],
+                            "error": f"résultat d'app-preview-e2e.sh inexploitable : {exc} (code {code})"}
+
+        ticket = self._submit("preview_e2e", app, c.uid or "?", work)
+        self._preview_targets[ticket["job_id"]] = uid
         return ticket
 
     async def op_preview_status(self, c: Caller, app: str) -> dict:

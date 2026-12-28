@@ -10,6 +10,9 @@ const PASSAGES = [
   { port: 8443, host: 'caddy', to: 443 },
 ];
 
+// Relais d'un parcours d'essai (scripts/app-preview-e2e.sh) : le passage vers Caddy seul.
+if (process.env.RELAIS_WEB_SEUL === '1') PASSAGES.splice(0, 1);
+
 for (const { port, host, to } of PASSAGES) {
   net.createServer({ allowHalfOpen: true }, (client) => {
     const target = net.connect({ host, port: to, allowHalfOpen: true });
