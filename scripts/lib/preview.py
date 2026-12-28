@@ -28,6 +28,16 @@ Sous-commandes :
   env <.env de service> <sortie> <info.json>   (paramètres : variables LABP_*)
       Fabrique le .env de l'essai à partir de celui de l'app en service.
 
+  storage-rewrite <dossier> <dev-uid>
+      (« essai-infra ») Le code copié parle-t-il à `storage` ? Si oui, imprime `oui` et y remplace
+      /storage-api par /<dev-uid>-storage-api ; sinon imprime `non` et n'écrit rien.
+
+  storage-add <dossier> <dev-uid> <info.json>   (paramètres : variables LABP_*)
+      Ajoute au Compose réécrit, APRÈS le contrôle de sûreté, le `storage` jetable de l'essai.
+
+  parcours <dossier de travail>
+      (« essai-infra ») Imprime en JSON les scénarios frontend/e2e/parcours/*.ts, lus comme `copy`.
+
   redact <.env>
       Filtre stdin → stdout : masque les valeurs secrètes de ce .env.
 
@@ -410,12 +420,13 @@ ENV_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 #   • le compte de service de l'app (KEYCLOAK_ADMIN_CLIENT_* — écrit par
 #     create-app-client.sh) et le secret de son client s'il est confidentiel :
 #     un essai n'écrit pas dans les fichiers réels de l'app ni n'administre le realm ;
+#     Le même secret est recopié sous LAB_AI_SERVICE_CLIENT_* dans les apps neuves ;
 #   • tout ce qui envoie un email (les sept clés de app-smtp.sh, son marqueur,
 #     et les autres EMAIL_*) ;
 #   • ce qui changerait le projet ou le fichier Compose (COMPOSE_*, DOCKER_*).
 ENV_DROP_RE = re.compile(
     r"^(EMAIL_[A-Z0-9_]*|DEFAULT_FROM_EMAIL|LAB_SMTP_PROFILE|KEYCLOAK_ADMIN_CLIENT_ID|"
-    r"KEYCLOAK_ADMIN_CLIENT_SECRET|KEYCLOAK_CLIENT_SECRET|COMPOSE_[A-Z0-9_]*|DOCKER_[A-Z0-9_]*|HOST_DEV_ROOT)$")
+    r"KEYCLOAK_ADMIN_CLIENT_SECRET|LAB_AI_SERVICE_CLIENT_ID|LAB_AI_SERVICE_CLIENT_SECRET|KEYCLOAK_CLIENT_SECRET|COMPOSE_[A-Z0-9_]*|DOCKER_[A-Z0-9_]*|HOST_DEV_ROOT)$")
 IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 
@@ -511,6 +522,15 @@ def cmd_env(service_env, out_file, info_file):
     # n'accepte que les jetons de SON client.
     if "KEYCLOAK_TRUSTED_CLIENTS" in values:
         forced["KEYCLOAK_TRUSTED_CLIENTS"] = name
+    # (essai-infra) Compte de service PROPRE à l'essai, sans aucun droit d'administration.
+    if p.get("service_secret"):
+        forced["KEYCLOAK_ADMIN_CLIENT_ID"] = f"{name}-admin"
+        forced["KEYCLOAK_ADMIN_CLIENT_SECRET"] = p["service_secret"]
+    # (essai-infra) `storage` jetable de l'essai, sous les deux noms de clé que lisent les apps.
+    if p.get("storage") == "1":
+        for k, v in list(values.items()):
+            values[k] = STORAGE_PATH_RE.sub(f"/{name}-storage-api", v)
+        forced["STORAGE_INTERNAL_URL"] = forced["STORAGE_API_URL"] = f"http://{name}-{STORAGE_SERVICE}:8000"
     for k in forced:
         if k not in values:
             order.append(k)
@@ -543,6 +563,176 @@ def cmd_env(service_env, out_file, info_file):
     return 0
 
 
+# ── storage jetable (chantier « essai-infra ») ────────────────────────────────
+STORAGE_SERVICE = "lab-storage"
+STORAGE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.-])/storage-api(?![A-Za-z0-9_-])")
+STORAGE_USE_RE = re.compile(r"(?<![A-Za-z0-9_-])storage-backend(?![A-Za-z0-9_-])|STORAGE_INTERNAL_URL|STORAGE_API_URL|"
+                            + STORAGE_PATH_RE.pattern)
+STORAGE_EXT = (".py", ".ts", ".js", ".mjs", ".html", ".sh", ".conf")
+STORAGE_SKIP_DIRS = {"node_modules", ".git", "dist", "tests", "e2e", "migrations"}
+SHARE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
+
+def cmd_storage_rewrite(build_dir, name):
+    uses, edits = False, {}
+    for top, dirs, files in os.walk(build_dir, followlinks=False):
+        dirs[:] = [d for d in dirs if d not in STORAGE_SKIP_DIRS]
+        for fname in files:
+            if not fname.endswith(STORAGE_EXT) or re.search(r"(^test_|^tests?\.py$|\.spec\.ts$)", fname):
+                continue
+            path = os.path.join(top, fname)
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 2 * 1024 * 1024:
+                continue
+            try:
+                with open(path, encoding="utf-8", newline="") as fh:
+                    text = fh.read()
+            except UnicodeDecodeError:
+                continue
+            uses = uses or bool(STORAGE_USE_RE.search(text))
+            new_text, count = STORAGE_PATH_RE.subn(f"/{name}-storage-api", text)
+            if count:
+                edits[path] = new_text
+    for path, text in edits.items():
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    print("oui" if uses else "non")
+    return 0
+
+
+def _pairs(raw):
+    out = {}
+    for item in raw.split(","):
+        key, sep, value = item.strip().partition(":")
+        if sep:
+            out[key.strip()] = value.strip()
+    return out
+
+
+def cmd_storage_add(build_dir, name, info_file):
+    """Les droits sont ceux que `storage` accorde EN SERVICE à cette app, et à elle seule, transposés
+    aux clients de l'essai : une app inconnue de storage y est refusée ici comme elle le serait là-bas."""
+    p = {k[5:].lower(): v for k, v in os.environ.items() if k.startswith("LABP_")}
+    app, domain, groups = p["app"], p["domain"], p.get("groups", "")
+    service_env = {}
+    with open(p["storage_env"], encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            m = ENV_LINE_RE.match(line.rstrip("\r\n"))
+            if m:
+                service_env[m.group(1)] = env_value(m.group(2))
+    trusted = {c.strip() for c in service_env.get("KEYCLOAK_TRUSTED_CLIENTS", "").split(",")}
+    share = _pairs(service_env.get("KEYCLOAK_SERVICE_WRITE_SHARES", "")).get(f"{app}-admin")
+    prefix = _pairs(service_env.get("KEYCLOAK_SERVICE_WRITE_PREFIXES", "")).get(f"{app}-admin")
+    group_share = None
+    try:
+        with open(p["storage_conf"], encoding="utf-8") as fh:
+            group_share = _pairs(",".join(l.strip().replace(",", " ") for l in fh if not l.startswith("#"))).get(app)
+    except FileNotFoundError:
+        pass
+
+    path = os.path.join(build_dir, COMPOSE_NAME)
+    with open(path, encoding="utf-8") as fh:
+        model = json.load(fh)
+    if STORAGE_SERVICE in model["services"]:
+        print(f"[storage] un service du projet s'appelle « {STORAGE_SERVICE} » : nom réservé à l'essai")
+        return 1
+    start = "python manage.py migrate --no-input"
+    if group_share and SHARE_RE.match(app):
+        wanted = ",".join(group_share.split())
+        if not re.fullmatch(r"[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*", wanted):
+            print("[storage] groupes illisibles dans storage-shares.conf")
+            return 1
+        start += f" && python manage.py create_group_share {app} --owner essai --required-groups {wanted}"
+    env = {
+        "DJANGO_SETTINGS_MODULE": "config.settings_essai",
+        "SECRET_KEY": secrets.token_urlsafe(50),
+        "DEBUG": "False",
+        "DOMAIN": domain,
+        "SCRIPT_NAME": f"/{name}-storage-api",
+        "KEYCLOAK_CLIENT_ID": f"{name}-storage",
+        "KEYCLOAK_REALM": p["realm"],
+        "KEYCLOAK_ISSUER_URI": f"https://{domain}/auth/realms/{p['realm']}",
+        "KEYCLOAK_PUBLIC_URL": f"https://{domain}/auth",
+        # Jamais vide : le défaut de storage serait alors son propre client.
+        "KEYCLOAK_TRUSTED_CLIENTS": name if app in trusted else f"{name}-storage",
+        "KEYCLOAK_REQUIRED_GROUPS": groups,
+        "KEYCLOAK_SERVICE_WRITE_SHARES": f"{name}-admin:{share}" if share else "",
+        "KEYCLOAK_SERVICE_WRITE_PREFIXES": f"{name}-admin:{prefix}" if prefix else "",
+    }
+    probe = "import socket; socket.create_connection(('127.0.0.1', 8000), 2).close()"
+    model["services"][STORAGE_SERVICE] = {
+        "image": p["storage_image"], "pull_policy": "never", "container_name": f"{name}-{STORAGE_SERVICE}",
+        "restart": "no", "read_only": True, "tmpfs": ["/tmp"], "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"], "mem_limit": "512m", "cpus": LIMIT_CPUS, "pids_limit": 128,
+        "environment": env,
+        "command": ["sh", "-c", start + " && exec gunicorn -c gunicorn.conf.py config.wsgi:application"],
+        "healthcheck": {"test": ["CMD", "python", "-c", probe], "interval": "3s", "timeout": "5s", "retries": 30},
+        "networks": ["lab_storage_dev", "lab_storage_sso"],
+        "volumes": [{"type": "bind", "source": p["storage_settings"], "target": "/app/config/settings_essai.py",
+                     "read_only": True},
+                    {"type": "volume", "source": "lab_storage", "target": "/essai"}],
+        "labels": {"caddy": domain, "caddy.handle_path": f"/{name}-storage-api/*",
+                   "caddy.handle_path.reverse_proxy": "{{upstreams 8000}}"},
+    }
+    model.setdefault("volumes", {})["lab_storage"] = {}
+    model.setdefault("networks", {})["lab_storage_dev"] = {"external": True, "name": "dev-net"}
+    model["networks"]["lab_storage_sso"] = {"external": True, "name": "sso-lab_sso-net"}
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(model, fh, ensure_ascii=False, indent=1)
+    with open(info_file, "w", encoding="utf-8") as fh:
+        json.dump({"user": app in trusted, "share": share, "prefix": prefix, "group_share": group_share}, fh)
+    return 0
+
+
+# ── parcours (chantier « essai-infra ») ───────────────────────────────────────
+PARCOURS_PATH = ("frontend", "e2e", "parcours")
+PARCOURS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.ts$")
+PARCOURS_MAX_FILES, PARCOURS_MAX_BYTES = 40, 512 * 1024
+
+
+def cmd_parcours(work):
+    fd = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    for part in PARCOURS_PATH:
+        try:
+            # Composant par composant, sans suivre de lien : le dossier est écrit par le développeur.
+            fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except OSError:
+            print("[source] aucun scénario : le projet n'a pas de dossier " + "/".join(PARCOURS_PATH))
+            return 1
+    reasons, files, total = [], [], 0
+    for fname in sorted(os.listdir(fd)):
+        if not fname.endswith(".ts"):
+            continue
+        if not PARCOURS_NAME_RE.match(fname):
+            reasons.append(f"[source] {shown(fname)} : nom de scénario refusé (lettres, chiffres, « . _ - »)")
+            continue
+        try:
+            handle = os.open(fname, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        except OSError:
+            reasons.append(f"[source] {shown(fname)} : illisible, ou lien symbolique")
+            continue
+        with os.fdopen(handle, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                reasons.append(f"[source] {shown(fname)} : n'est pas un fichier")
+                continue
+            raw = fh.read(PARCOURS_MAX_BYTES + 1)
+        total += len(raw)
+        try:
+            files.append({"name": fname, "text": raw.decode("utf-8")})
+        except UnicodeDecodeError:
+            reasons.append(f"[source] {shown(fname)} : texte UTF-8 attendu")
+        if total > PARCOURS_MAX_BYTES or len(files) > PARCOURS_MAX_FILES:
+            reasons.append(f"[source] trop de scénarios ({PARCOURS_MAX_FILES} fichiers et "
+                           f"{PARCOURS_MAX_BYTES // 1024} Kio au plus)")
+            break
+    if not reasons and not any(f["name"].endswith(".spec.ts") for f in files):
+        reasons.append("[source] aucun fichier *.spec.ts dans " + "/".join(PARCOURS_PATH))
+    if reasons:
+        return finish(reasons)
+    json.dump(files, sys.stdout)
+    return 0
+
+
 # ── redact ───────────────────────────────────────────────────────────────────
 def cmd_redact(env_file):
     needles = []
@@ -568,7 +758,9 @@ def cmd_redact(env_file):
 
 
 def main(argv):
-    table = {"copy": (cmd_copy, 3), "rewrite": (cmd_rewrite, 5), "env": (cmd_env, 3), "redact": (cmd_redact, 1)}
+    table = {"copy": (cmd_copy, 3), "rewrite": (cmd_rewrite, 5), "env": (cmd_env, 3),
+             "storage-rewrite": (cmd_storage_rewrite, 2), "storage-add": (cmd_storage_add, 3),
+             "parcours": (cmd_parcours, 1), "redact": (cmd_redact, 1)}
     if len(argv) < 2 or argv[1] not in table or len(argv) - 2 != table[argv[1]][1]:
         print(__doc__, file=sys.stderr)
         return 2

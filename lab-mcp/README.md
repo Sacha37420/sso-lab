@@ -56,7 +56,7 @@ d'autorisation échoue (le realm a un chemin, `/auth/realms/ssolab`) :
 ### Outils MCP
 `whoami` · `list_apps` · `check_name` · `create_app` · `deploy` · `job_status` · `status` · `logs` ·
 `env_list` / `env_get` / `env_set` / `env_unset` · `sql` · `run_tests` · `smtp_status` · `open_ticket` ·
-`preview_deploy` / `preview_status` / `preview_stop`.
+`preview_deploy` / `preview_status` / `preview_stop` / `preview_e2e`.
 `create_app` accepte une graine facultative (`seed` : lots métier et cahier des charges d'une
 spécification, posés dans le premier commit — `API.md` §3.2).
 
@@ -69,6 +69,10 @@ ligne `RESULTAT=` (`labmcp/preview.py`) et tenir le terme : `LAB_PREVIEW_TTL_H` 
 après sa construction, l'essai est démonté ; il l'est aussi quand son projet est retiré. Le terme
 n'est gardé nulle part : il se relit toutes les 5 minutes et au démarrage du moteur. Formes et
 erreurs : `API.md` §3.9.
+
+`preview_e2e` joue les parcours du projet sur cet essai (`scripts/app-preview-e2e.sh`, sous le verrou) : un
+conteneur de navigateur jetable, jamais `lab-runner`, et un compte Keycloak jetable qui n'ouvre que l'essai.
+
 `create_app`, `deploy`, `run_tests` rendent un `job_id` : rappeler `job_status` jusqu'à
 `terminal: true`. Résultats et erreurs : ceux d'`API.md` (table de correspondance au §1).
 

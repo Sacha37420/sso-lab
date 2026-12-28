@@ -171,13 +171,14 @@ Le moteur la construit ; l'espace n'apporte que **de quoi le demander** :
 ```
 lab-essai            # construit l'essai de $LAB_APP, suit le job, affiche l'adresse
 lab-essai status     # ce que montre l'adresse, et jusqu'à quand
-lab-essai stop       # arrête l'essai (sa base est conservée)
+lab-essai parcours   # joue frontend/e2e/parcours/*.spec.ts sur l'essai, connecté (code 1 si un seul échoue)
+lab-essai stop       # arrête l'essai (sa base est conservée, pas ses fichiers)
 ```
 
 - **Transport** : l'entrée MCP du moteur (`$LAB_MCP_URL`, jeton `$LAB_MCP_TOKEN`), un `POST`
   JSON-RPC `tools/call` par appel, sans session ni `initialize` — c'est ce que sert le moteur
   (`FastMCP`, `stateless_http=True, json_response=True`, vérifié sur le SDK `mcp==1.30.0` de son
-  image). Outils : `preview_deploy`, `preview_status`, `preview_stop`, `job_status`.
+  image). Outils : `preview_deploy`, `preview_status`, `preview_e2e`, `preview_stop`, `job_status`.
 - **Codes de sortie** : `0` réussi · `1` échec (la raison, et les `reasons` du job ou de l'erreur,
   sont affichées) · `2` usage, ou variable de l'espace absente ou invalide (rien n'est appelé).
   Une interruption rend `1` : l'issue du build n'est pas connue.

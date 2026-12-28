@@ -26,6 +26,7 @@ TOOL_OPS = {
     "env_list": "env_list", "env_get": "env_get", "env_set": "env_set", "env_unset": "env_unset", "sql": "sql",
     "run_tests": "run_tests", "open_ticket": "open_ticket", "smtp_status": "smtp_status",
     "preview_deploy": "preview_deploy", "preview_status": "preview_status", "preview_stop": "preview_stop",
+    "preview_e2e": "preview_e2e",
 }
 
 
@@ -147,6 +148,18 @@ def build(cfg: Config, engine: Engine) -> FastMCP:
     async def preview_stop(app: str, ctx: Context) -> dict:
         """Arrête l'essai du projet. `stopped: false` = l'adresse ne montrait pas ce projet, rien n'est arrêté."""
         return await call(ctx, "preview_stop", app=app)
+
+    @mcp.tool()
+    async def preview_e2e(app: str, ctx: Context) -> dict:
+        """Joue les PARCOURS du projet sur son essai, connecté, dans un vrai navigateur.
+
+        Scénarios Playwright du dossier de travail : `frontend/e2e/parcours/*.spec.ts` (non commités compris),
+        `page.goto('./')` = l'adresse d'essai. L'essai doit tourner (`preview_deploy`) et contenir le code voulu.
+        Compte jetable, membre des groupes requis du projet. Asynchrone → `job_id` ; `result.tests` porte pour
+        chaque échec le message et `page`, le contenu de la page à cet instant. Verdict indicatif : ne remplace
+        ni les tests backend ni `run_tests`.
+        """
+        return await call(ctx, "preview_e2e", app=app)
 
     @mcp.tool()
     async def job_status(job_id: str, ctx: Context, tail: int = 200) -> dict:

@@ -16,7 +16,9 @@ s'arrête à {{fin}} : dimensionne le travail en conséquence.
    l'orchestrateur après toi, avec la commande de la feuille.
 4. Construis l'**adresse d'essai** `/dev-relais/` depuis ton dossier de travail (`lab-essai`, ou
    l'outil `mcp__lab__preview_deploy`), puis vérifie ce que tu peux du lot à cette adresse
-   (`mcp__lab__preview_status`, journaux) — c'est là que tu fais des essais réels, avec une base.
+   (`mcp__lab__preview_status`, journaux) — c'est là que tu fais des essais réels, avec une base et un
+   `storage` jetable. Si le lot touche un écran, écris son scénario dans `frontend/e2e/parcours/` et
+   joue-le par `mcp__lab__preview_e2e` : connecté, dans un vrai navigateur.
    Un essai qui ne se construit pas n'est pas une raison d'abandonner le lot : dis-le dans le résumé.
 5. Dans `FEUILLE_DE_ROUTE.md`, et **uniquement dans le bloc de ce lot** (exception voulue au § 4 du
    préambule) : coche les cases faites, passe le statut du titre à `livré` si toutes les tâches et

@@ -35,10 +35,14 @@ TERMINAL = ("succeeded", "failed")
 _STEP = re.compile(r"\[lab-mcp\] étape « ([a-z0-9_]+) »")
 
 
+# Famille « essai » : construire l'essai et y jouer des parcours s'excluent, sans gêner l'app en service.
+PREVIEW_KINDS = ("preview", "preview_e2e")
+
+
 @dataclass
 class Job:
     id: str
-    kind: str                 # deploy | create | tests | tests_all | preview | modules
+    kind: str                 # deploy | create | tests | tests_all | preview | preview_e2e | modules
     app: str
     owner: str                # qui l'a lancé : un uid, ou « auto-deploy »
     state: str = "queued"     # queued | running | succeeded | failed  (les deux derniers sont terminaux)
@@ -109,7 +113,7 @@ class JobManager:
                 # (modules) famille à part elle aussi : `app` y vaut "", comme pour `tests_all`, sans
                 # qu'un job de l'une bloque l'autre. Un job modules ne se compare qu'à ses pareils (active).
                 continue
-            if job.app == app and job.state in ("queued", "running") and (job.kind == "preview") == preview:
+            if job.app == app and job.state in ("queued", "running") and (job.kind in PREVIEW_KINDS) == preview:
                 return job
         return None
 

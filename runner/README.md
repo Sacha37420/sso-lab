@@ -64,6 +64,14 @@ leur place. **Sa sortie contient les mots de passe** : seulement dans un tube, j
 - Une app sans test n'est pas envoyée : `runner_request.py` rend le code 3 et l'appelant enregistre
   `absent`, jamais « tout va bien ».
 
+## L'autre usage de l'image : les parcours d'un essai
+
+`scripts/app-preview-e2e.sh` lance un **autre** conteneur de la même image, jetable, pour jouer les scénarios
+qu'un développeur a écrits (`parcours.js`, `parcours.config.ts`, `parcours-connexion.ts`). Il ne passe jamais par
+`lab-runner` : son code n'est pas de confiance. Aucun montage, aucun secret du lab ; réseau interne à lui, dont
+la seule sortie est un relais (`relay.js` avec `RELAIS_WEB_SEUL=1`) vers `caddy:443`. Reconstruire
+`lab-runner:local` met donc aussi à jour les parcours. Banc : `bash scripts/tests/essai-infra/run.sh`.
+
 ## Essais
 
 ```bash

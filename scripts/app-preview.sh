@@ -45,6 +45,11 @@
 #   • une fois l'essai démarré, RIEN n'est relu dans son dossier (un conteneur
 #     peut y écrire par un montage) : `down` et `status` ne connaissent que le
 #     nom du projet et state.json, qui est hors de portée de tout montage ;
+#   • l'INFRA de l'essai est à lui (chantier « essai-infra ») : un compte de service
+#     dev-<uid>-admin sans aucun droit d'administration, recréé à chaque `up`, et un
+#     `storage` jetable (service lab-storage, ajouté APRÈS le contrôle de sûreté) —
+#     même image et mêmes droits que celui du lab, base et fichiers à part. `down`
+#     supprime les deux ;
 #   • l'app EN SERVICE n'est jamais touchée : autre projet Compose, autres
 #     noms d'images, autre schéma, autre client Keycloak, aucune écriture dans
 #     deploiement/<app> ni dans le dossier de travail.
@@ -65,6 +70,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/registry.sh"
 ROOT="$(registry_root)"
 PY=(python3 -B "$SCRIPT_DIR/lib/preview.py")
+KC=(python3 -B -I "$SCRIPT_DIR/lib/preview_kc.py")
 COMPOSE_NAME=".lab-essai.compose.json"
 
 say()  { printf '%s\n' "$*"; }
@@ -252,11 +258,19 @@ if [[ "$CMD" == "down" ]]; then
     fi
   fi
   project_images_rm
+  # Après les conteneurs : plus rien ne se sert du compte de service ni d'un compte de parcours.
+  # L'essai est arrêté même si Keycloak ne répond pas ; `up` et le prochain `down` repassent.
+  if [[ -s "$STATE" || "$STOPPED" == true ]]; then
+    for _k in parcours-close service-del; do
+      "${KC[@]}" "$_k" "$DEV_UID" 2> "$TMP/kc.err" \
+        || say "  ⚠ Keycloak, $_k : $(head -1 "$TMP/kc.err" | cut -c1-200)"
+    done
+  fi
   rm -f -- "$STATE" 2>/dev/null || true
   if [[ -d "$PV/builds" ]]; then
     for _d in "$PV"/builds/*/; do [[ -d "$_d" ]] && remove_dir "${_d%/}"; done
   fi
-  $STOPPED && say "✓ essai $NAME arrêté (le schéma d'essai et le client Keycloak sont gardés)" \
+  $STOPPED && say "✓ essai $NAME arrêté (schéma d'essai et client Keycloak gardés ; compte de service et fichiers de l'essai supprimés)" \
            || say "· essai $NAME : rien à arrêter"
   jq -cn --arg u "$DEV_UID" --argjson s "$STOPPED" '"RESULTAT=" + ({ok: true, uid: $u, stopped: $s} | tojson)' -r
   exit 0
@@ -389,13 +403,20 @@ HAS_FRONT="$(jq -r '.has_front' "$TMP/rewrite.json")"; HAS_API="$(jq -r '.has_ap
 SERVICES_JSON="$(jq -c '.services' "$TMP/rewrite.json")"
 note "services : $(jq -r '.services | join(", ")' "$TMP/rewrite.json") ; fichiers réécrits : $(jq -r '(.files + ["docker-compose.yml"]) | join(", ")' "$TMP/rewrite.json")"
 
+# (essai-infra) Le projet se sert-il de `storage` ? A-t-il un compte de service (fichier posé par
+# le cadriciel dans le dossier de SERVICE, jamais lu dans la copie) ?
+USES_STORAGE=0; SERVICE_SECRET=""
+_uses="$("${PY[@]}" storage-rewrite "$NEW" "$NAME" 2> "$TMP/err")" || fail rewrite "recherche des appels à storage impossible"
+[[ "$_uses" == "oui" ]] && USES_STORAGE=1
+[[ -f "$APP_DIR/.keycloak-service-account-roles" ]] && SERVICE_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(40))')"
+
 # Le .env de l'essai est CALCULÉ ici (dans un fichier temporaire en 600) parce
 # que le contrôle de sûreté doit juger le modèle tel qu'il sera exécuté, donc
 # interpolé avec ces valeurs-là. Il n'est posé dans l'état qu'à l'étape `env`.
 ENV_ERR=""
 if [[ ! -f "$APP_DIR/.env" || -L "$APP_DIR/.env" ]]; then
   ENV_ERR="le projet n'a pas de .env de service (jamais déployé ?)"
-elif ! LABP_NAME="$NAME" LABP_SLUG="$SLUG" LABP_DOMAIN="$DOMAIN_VAL" LABP_OWNER="$OWNER" LABP_SUPERUSER="$IS_SU" LABP_SCHEMA_SUFFIX="$SCHEMA_SUFFIX" \
+elif ! LABP_STORAGE="$USES_STORAGE" LABP_SERVICE_SECRET="$SERVICE_SECRET" LABP_NAME="$NAME" LABP_SLUG="$SLUG" LABP_DOMAIN="$DOMAIN_VAL" LABP_OWNER="$OWNER" LABP_SUPERUSER="$IS_SU" LABP_SCHEMA_SUFFIX="$SCHEMA_SUFFIX" \
        LABP_GROUPS="$GROUPS_CSV" LABP_REALM="ssolab" LABP_SERVER_URL_LAN="$(_kv "$ROOT/bbox.env" SERVER_URL_LAN)" \
        LABP_SERVER_URL_WAN="$(_kv "$ROOT/bbox.env" SERVER_URL_WAN)" LABP_PORT_KEYCLOAK="$(_kv "$ROOT/sso-lab/.env" PORT_KEYCLOAK)" \
        "${PY[@]}" env "$APP_DIR/.env" "$TMP/env" "$TMP/env.json" > "$TMP/env.reasons" 2>&1; then
@@ -436,6 +457,27 @@ if ! jq -e --arg n "$NAME" '
   fail validate "le modèle réécrit publie un port ou ne porte pas le nom de l'essai (anomalie de la réécriture)"
 fi
 note "accepté : aucun port publié, chemins /${NAME} et /${NAME}-api seulement"
+
+# ── storage ───────────────────────────────────────────────────────────────────
+# Ajouté APRÈS le contrôle de sûreté : ce service est au cadriciel, rien de ce qu'il porte
+# (image, montage, chemin Caddy) ne vient du dépôt.
+if [[ "$USES_STORAGE" == 1 ]]; then
+  say "══ storage — fichiers de l'essai dans un storage jetable (jamais celui du lab)"
+  STORAGE_IMAGE="${LAB_PREVIEW_STORAGE_IMAGE:-$(docker inspect -f '{{.Image}}' storage-backend 2>/dev/null || true)}"
+  [[ -n "$STORAGE_IMAGE" ]] || fail storage "storage-backend n'est pas déployé sur ce lab"
+  STORAGE_DIR="$(registry_app_dir storage)" || fail storage "storage introuvable"
+  if ! LABP_APP="$APP" LABP_DOMAIN="$DOMAIN_VAL" LABP_GROUPS="$GROUPS_CSV" LABP_REALM="ssolab" LABP_STORAGE_IMAGE="$STORAGE_IMAGE" \
+       LABP_STORAGE_ENV="$STORAGE_DIR/.env" LABP_STORAGE_CONF="$SCRIPT_DIR/storage-shares.conf" \
+       LABP_STORAGE_SETTINGS="$SCRIPT_DIR/lib/essai_storage_settings.py" \
+       "${PY[@]}" storage-add "$NEW" "$NAME" "$TMP/storage.json" > "$TMP/reasons" 2> "$TMP/err"; then
+    fail storage "le storage de l'essai ne peut pas être ajouté" "$TMP/reasons"
+  fi
+  SERVICES_JSON="$(jq -c '. + ["lab-storage"]' <<< "$SERVICES_JSON")"
+  note "vide au premier essai, gardé tant que l'essai n'est pas arrêté, puis supprimé"
+  if ! jq -e '.user or .share or .prefix' "$TMP/storage.json" > /dev/null; then
+    note "⚠ storage/.env n'autorise pas encore « $APP » : storage refusera ses appels, ici comme en service"
+  fi
+fi
 
 # ── env ───────────────────────────────────────────────────────────────────────
 say "══ env — .env de l'essai (mode 600, dans l'état ; jamais affiché)"
@@ -506,6 +548,13 @@ if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
   fail client "le client Keycloak ${NAME} n'a pas pu être mis à jour avec exactement les groupes de l'app"
 fi
 
+if [[ -n "$SERVICE_SECRET" ]]; then
+  # printf est interne à bash : le secret n'est dans les arguments d'aucun processus.
+  printf '%s\n' "$SERVICE_SECRET" | "${KC[@]}" service-put "$DEV_UID" 2> "$TMP/kc.err" \
+    || fail client "compte de service de l'essai : $(head -1 "$TMP/kc.err" | cut -c1-200)"
+  note "compte de service ${NAME}-admin recréé, sans aucun droit d'administration"
+fi
+
 # ── up ────────────────────────────────────────────────────────────────────────
 say "══ up — démarrage"
 BUILT_AT="$(date -Iseconds)"
@@ -527,6 +576,12 @@ BUILD_DIR="$NEW"; NEW=""   # ce dossier est désormais celui de l'essai en servi
 if [[ -n "$PREV_APP" && "$PREV_APP" != "$APP" ]]; then
   note "l'adresse montrait « $PREV_APP » — ses conteneurs et volumes d'essai sont retirés"
   project_down "$TMP"
+fi
+if [[ "$USES_STORAGE" == 1 ]]; then
+  # D'abord lui : plusieurs apps créent leurs partages dès leur démarrage.
+  "${CLEAN[@]}" docker compose -p "$NAME" --project-directory "$BUILD_DIR" -f "$BUILD_DIR/$COMPOSE_NAME" \
+      --env-file "$BUILD_DIR/.env" up -d --no-build --wait --wait-timeout 90 lab-storage 2>&1 | "${REDACT[@]}" | _strip
+  [[ ${PIPESTATUS[0]} -eq 0 ]] || say "  ⚠ le storage de l'essai ne répond pas encore (voir plus bas)"
 fi
 "${CLEAN[@]}" docker compose -p "$NAME" --project-directory "$BUILD_DIR" -f "$BUILD_DIR/$COMPOSE_NAME" \
     --env-file "$BUILD_DIR/.env" up -d --no-build --remove-orphans 2>&1 | "${REDACT[@]}" | _strip

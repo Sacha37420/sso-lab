@@ -612,7 +612,7 @@ class T4_Espace(Base):
         token = LAUNCHED[-1]["env"]["LAB_MCP_TOKEN"]
         _, tools = mcp(None, token=token)
         self.assertEqual(tools, sorted(["whoami", "status", "logs", "env_list", "run_tests", "job_status",
-                                        "preview_deploy", "preview_status", "preview_stop"]))
+                                        "preview_deploy", "preview_status", "preview_stop", "preview_e2e"]))
         self.assertEqual(mcp("whoami", token=token)[1]["scope_app"], "zzdel")
         self.assertEqual(mcp("status", {"app": "zzdel"}, token=token)[0], 200)
         self.assertEqual(mcp("env_list", {"app": "zzdel"}, token=token)[0], 200)

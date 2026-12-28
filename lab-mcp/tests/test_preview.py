@@ -273,12 +273,60 @@ class T1_Annonce(Base):
         _, ws_tools = asyncio.run(client.mcp_call(BASE, ws_token("devtest", "zzapp"), None, {}))
         self.assertEqual(ws_tools, sorted(["whoami", "status", "logs", "env_list", "env_get", "env_set", "env_unset",
                                            "deploy", "run_tests", "job_status", "sql", "smtp_status",
-                                           "preview_deploy", "preview_status", "preview_stop"]))
+                                           "preview_deploy", "preview_status", "preview_stop",
+                                           "preview_e2e"]))
 
     def test_2_veille_lancee_au_demarrage_du_serveur(self):
         """La veille du terme tourne dans la boucle du serveur sans attendre une requête d'essai."""
         self.assertIsNotNone(ENGINE._preview_task)
         self.assertFalse(ENGINE._preview_task.done())
+
+
+class T9_Parcours(Base):
+    """(essai-infra) `preview_e2e` : lancement, relais du verdict, refus."""
+    SCRIPT = os.path.join(ROOT, "scripts", "app-preview-e2e.sh")
+
+    def script(self, result: dict, code: int):
+        with open(self.SCRIPT, "w") as fh:
+            fh.write("#!/usr/bin/env bash\necho \"args=$* secret=${ZZ_SECRET_DU_MOTEUR:-aucun}\"\ncat <<'EOF'\nRESULTAT="
+                     + json.dumps(result) + f"\nEOF\nexit {code}\n")
+
+    def play(self, result, code, uid="devtest"):
+        put_state("devtest", "zzapp", iso(0))
+        self.script(result, code)
+        status, ticket = web("POST", "/projects/zzapp/preview/e2e", uid)
+        self.assertEqual((status, ticket["kind"]), (200, "preview_e2e"), ticket)
+        return wait_job(ticket["job_id"], uid)
+
+    def case(self, status="PASSED", **more):
+        return {"title": "t", "status": status, "message": "", "page": "", "duration_ms": 5, **more}
+
+    def test_1_verdict_ok(self):
+        job = self.play({"ok": True, "uid": "devtest", "app": "zzapp", "verdict": "ok", "cases": [self.case()]}, 0)
+        self.assertEqual(job["result"], {"ok": True, "step": "parcours", "verdict": "ok",
+                                         "summary": "1/1 parcours réussi(s)", "tests": [self.case()]})
+        self.assertIn("args=devtest zzapp secret=aucun", job["log"])
+        self.assertFalse([line for line in job["log"] if line.startswith("RESULTAT=")])
+
+    def test_2_echec_et_page_rendus(self):
+        job = self.play({"ok": True, "uid": "devtest", "app": "zzapp", "verdict": "ko",
+                         "cases": [self.case(), self.case("FAILED", message="m", page="p")]}, 1)
+        self.assertEqual((job["result"]["ok"], job["result"]["verdict"], job["result"]["tests"][1]["page"]), (False, "ko", "p"))
+
+    def test_3_saute_ou_incoherent_n_est_jamais_un_succes(self):
+        good = {"ok": True, "uid": "devtest", "app": "zzapp", "verdict": "ok"}
+        for result, code in (({**good, "cases": [self.case("SKIPPED")]}, 0), ({**good, "cases": []}, 0),
+                             ({**good, "cases": [self.case()]}, 1), ({**good, "app": "autre", "cases": [self.case()]}, 0),
+                             ({"ok": False, "step": "source", "error": "e", "reasons": ["r"]}, 1)):
+            with self.subTest(result=result, code=code):
+                self.assertFalse(self.play(result, code)["result"]["ok"])
+
+    def test_4_sans_essai_ou_sans_droit(self):
+        self.script({}, 0)
+        self.assertEqual(web("POST", "/projects/zzapp/preview/e2e")[0:1], (409,))
+        self.assertEqual(web("POST", "/projects/zzapp/preview/e2e")[1]["error"], "no_preview")
+        put_state("devtest", "zzapp", iso(0))
+        self.assertEqual(web("POST", "/projects/zzapp/preview/e2e", "devother")[0], 404)
 
 
 class T2_Lecture(Base):

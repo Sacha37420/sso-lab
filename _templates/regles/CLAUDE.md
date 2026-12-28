@@ -42,7 +42,9 @@ accepte, puis ferme le ticket en citant le commit.
   `KEYCLOAK_REQUIRED_GROUPS`. Toute nouvelle route d'API reste derrière cette authentification ;
   une route publique est une décision à écrire dans la feuille de route, pas un oubli.
 - **`frontend/e2e/cloisonnement.spec.ts` ne se modifie pas** et ne dépend d'aucun contenu de l'app.
-  Pas d'autre fichier de test E2E.
+- **Un écran livré a son parcours** dans `frontend/e2e/parcours/*.spec.ts`, joué sur l'adresse d'essai par
+  `lab-essai parcours` ou l'outil `preview_e2e` (compte jetable, connecté d'avance). Pas d'autre fichier
+  de test E2E que ces deux-là.
 - **Fichiers des utilisateurs : par l'API `storage` du lab.** Pas de volume média, pas de blob en base.
 - **IA (texte, OCR, images) : uniquement par `api/lab_ai.py` et `backend/lab-ai.json`.**
   `api/lab_ai.py` est la copie **identique** du gabarit du lab : ne la modifie jamais (une nouvelle
