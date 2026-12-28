@@ -909,13 +909,30 @@ class Engine:
                 pass
         return out
 
+    async def _runner_request(self, app: str) -> tuple[int, bytes, str]:
+        """Demande à envoyer au runner, composée par scripts/lib/runner_request.py : (code, JSON, raison).
+        Le JSON porte les mots de passe des comptes de test — jamais journalisé, jamais rendu."""
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, os.path.join(self.registry.root, "scripts", "lib", "runner_request.py"), app,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        out, err = await proc.communicate()
+        return proc.returncode or 0, out, err.decode("utf-8", "replace").strip()[-300:]
+
     async def _cloisonnement(self, app: str, say) -> dict:
         """Joue le test de cloisonnement d'UN projet sur lab-runner. Rend {verdict, cases, error?}.
         Le runner ne fait qu'un test à la fois sur tout le lab : son 409 s'attend (10 min au plus)."""
+        code, request, why = await self._runner_request(app)
+        if code == 3:
+            # Aucun test dans cette app : ce n'est pas un succès, le verdict le dit.
+            self._tests_write(app, "absent", [], "moteur")
+            return {"verdict": "absent", "cases": []}
+        if code != 0:
+            return {"verdict": "non-lancé", "cases": [], "error": f"demande au runner impossible : {why}"}
         for _ in range(60):
             try:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(1200, connect=10)) as client:
-                    resp = await client.post(f"{self.cfg.runner_url}/run", json={"app": app})
+                    resp = await client.post(f"{self.cfg.runner_url}/run", content=request,
+                                             headers={"Content-Type": "application/json"})
             except httpx.HTTPError as exc:
                 return {"verdict": "non-lancé", "cases": [], "error": f"lab-runner injoignable ({type(exc).__name__})"}
             if resp.status_code != 409:

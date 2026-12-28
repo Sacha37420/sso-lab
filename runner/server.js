@@ -1,151 +1,81 @@
-import express from 'express';
+import http from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { hasAppSpec, resolveApp } from './lib/resolve-app.js';
-import { isValidAppName, prepareRunDir, removeRunDir } from './lib/spec.js';
+import { parseRequest, redact } from './lib/request.js';
+import { prepareRunDir, removeRunDir } from './lib/spec.js';
 
-// API (contrat « urgences » v1, interface I2) — appelant : le moteur lab-mcp
-// (labmcp/engine.py, POST /run). Voir README.md.
-//   GET  /healthz            {ok, busy}
-//   GET  /list?app=<app>     [{file, title}]        — sans navigateur
-//   POST /run {"app": ...}   [{file, title, status, message, durationMs}]
-// 400 si le nom d'app est absent ou mal formé ; 409 si un run tourne déjà ;
-// [] si l'app n'a pas de frontend/e2e/cloisonnement.spec.ts (« aucun test »,
-// jamais « tout va bien »).
-//
-// Le fichier joué est TOUJOURS le spec du gabarit, copié dans un dossier
-// temporaire propre à chaque appel (lib/spec.js) : aucun fichier du dépôt de
-// l'app n'est chargé.
+// API (README.md) — appelants : le moteur lab-mcp et scripts/setup_unit.sh, qui
+// composent la demande avec scripts/lib/runner_request.py.
+//   GET  /healthz   {ok, busy}
+//   POST /run       {app, path, domain, member_password, outsider_password}
+//                   → [{file, title, status, message, durationMs}]
+// 400 si la demande est mal formée ; 409 si un run tourne déjà. Une app sans
+// test n'arrive jamais ici : c'est l'appelant qui le sait.
 
 const execFileAsync = promisify(execFile);
 const PORT = 4300;
-const CONFIG = '/app/playwright.config.ts';
-// Le spec copié vit hors de /app (dossier temporaire) : son
-// `import ... from '@playwright/test'` ne résoudrait pas sans indiquer où se
-// trouve node_modules (celui du runner). Vérifié : sans ça,
-// "Cannot find module '@playwright/test'".
-const NODE_PATH = '/app/node_modules';
-
-const app = express();
-app.use(express.json());
+const MAX_BODY = 16 * 1024;
+// Environnement de Playwright : liste fermée, plus les E2E_* du run. NODE_PATH :
+// le spec copié vit hors de /app, son import de '@playwright/test' ne
+// résoudrait pas sans lui.
+const BASE_ENV = {
+  PATH: process.env.PATH,
+  HOME: process.env.HOME ?? '/tmp',
+  PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
+  RUNNER_BANC: process.env.RUNNER_BANC ?? '',
+  NODE_PATH: '/app/node_modules',
+};
 
 // Un seul run à la fois sur tout le lab (2 vCPU / 16 Go) ; le moteur attend
 // son tour sur le 409.
 let busy = false;
 
-/** Rend le nom d'app validé, ou répond 400 et rend null. */
-function appNameOr400(value, res, label) {
-  if (!value || typeof value !== 'string') {
-    res.status(400).json({ error: `${label} manquant` });
-    return null;
+async function readJson(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new Error('demande trop longue');
+    chunks.push(chunk);
   }
-  if (!isValidAppName(value)) {
-    res.status(400).json({ error: `${label} invalide (attendu : ^[a-z][a-z0-9-]{0,62}$)` });
-    return null;
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new Error('demande illisible (JSON attendu)');
   }
-  return value;
 }
 
-app.get('/healthz', (_req, res) => res.json({ ok: true, busy }));
-
-// Catalogue : liste les tests d'une app, sans navigateur (--list).
-app.get('/list', async (req, res) => {
-  const appName = appNameOr400(req.query.app, res, 'paramètre "app"');
-  if (!appName) return;
-  if (!hasAppSpec(appName)) {
-    return res.json([]); // app sans test de cloisonnement — pas une erreur
-  }
+async function run({ env, secrets }) {
   let dir;
   try {
     dir = prepareRunDir();
     let stdout = '';
     try {
       ({ stdout } = await execFileAsync(
-        'npx',
-        ['playwright', 'test', '--config', CONFIG, '--list', '--reporter=json'],
-        {
-          cwd: '/app',
-          env: { ...process.env, NODE_PATH, E2E_TEST_DIR: dir },
-          maxBuffer: 10 * 1024 * 1024,
-        },
-      ));
-    } catch (err) {
-      // --list sort non-nul si 0 test matche (entre autres) — le rapport
-      // JSON est quand même sur stdout, c'est lui qui fait foi.
-      stdout = err.stdout ?? '';
-      if (!stdout) throw err;
-    }
-    res.json(extractTests(JSON.parse(stdout)));
-  } catch (err) {
-    res.status(500).json({ error: String(err) });
-  } finally {
-    removeRunDir(dir);
-  }
-});
-
-// Exécution réelle (navigateur) d'une app. Un seul en cours à la fois (409 sinon).
-app.post('/run', async (req, res) => {
-  const appName = appNameOr400(req.body?.app, res, 'champ "app"');
-  if (!appName) return;
-  if (busy) {
-    return res.status(409).json({ error: 'un run est déjà en cours sur ce runner' });
-  }
-  busy = true;
-  let dir;
-  try {
-    let resolved;
-    try {
-      resolved = resolveApp(appName);
-    } catch (err) {
-      return res.status(422).json({ error: String(err.message ?? err) });
-    }
-    if (!resolved.hasSpec) {
-      return res.json([]);
-    }
-
-    dir = prepareRunDir();
-    let stdout = '';
-    try {
-      ({ stdout } = await execFileAsync(
-        'npx',
-        ['playwright', 'test', '--config', CONFIG, '--reporter=json'],
-        {
-          cwd: '/app',
-          env: { ...process.env, NODE_PATH, ...resolved.env, E2E_TEST_DIR: dir },
-          maxBuffer: 20 * 1024 * 1024,
-        },
+        process.execPath,
+        ['/app/node_modules/@playwright/test/cli.js', 'test',
+          '--config', '/app/playwright.config.ts', '--reporter=json'],
+        { cwd: '/app', env: { ...BASE_ENV, ...env, E2E_TEST_DIR: dir }, maxBuffer: 20 * 1024 * 1024 },
       ));
     } catch (err) {
       // Playwright sort avec un code non-nul dès qu'un test échoue : le
-      // rapport JSON est quand même sur stdout, c'est lui qui fait foi, pas
-      // le code de sortie du process.
+      // rapport JSON est quand même sur stdout, c'est lui qui fait foi.
       stdout = err.stdout ?? '';
       if (!stdout) throw err;
     }
-    res.json(extractResults(JSON.parse(stdout)));
+    const cases = extractResults(JSON.parse(stdout), secrets);
+    // Aucun cas = le spec n'a pas pu être chargé. Rendu tel quel, [] se lirait « aucun test ».
+    if (!cases.length) throw new Error('Playwright n\'a joué aucun test');
+    return cases;
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    throw new Error(redact(err.message ?? err, secrets));
   } finally {
     removeRunDir(dir);
-    busy = false;
   }
-});
-
-/** Aplati la sortie --list en [{file, title}]. */
-function extractTests(report) {
-  const out = [];
-  const walk = (suite) => {
-    for (const spec of suite.specs ?? []) {
-      out.push({ file: spec.file, title: spec.title });
-    }
-    for (const sub of suite.suites ?? []) walk(sub);
-  };
-  for (const s of report.suites ?? []) walk(s);
-  return out;
 }
 
 /** Aplati un rapport d'exécution en [{file, title, status, message, durationMs}]. */
-function extractResults(report) {
+function extractResults(report, secrets) {
   const out = [];
   const walk = (suite) => {
     for (const spec of suite.specs ?? []) {
@@ -156,7 +86,7 @@ function extractResults(report) {
           file: spec.file,
           title: spec.title,
           status: passed ? 'PASSED' : result?.status === 'timedOut' ? 'ERROR' : 'FAILED',
-          message: result?.error?.message ?? '',
+          message: redact(result?.error?.message, secrets),
           durationMs: result?.duration ?? null,
         });
       }
@@ -167,4 +97,26 @@ function extractResults(report) {
   return out;
 }
 
-app.listen(PORT, () => console.log(`e2e-runner en écoute sur :${PORT}`));
+http.createServer(async (req, res) => {
+  const reply = (code, data) => {
+    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(data));
+  };
+  if (req.method === 'GET' && req.url === '/healthz') return reply(200, { ok: true, busy });
+  if (req.method !== 'POST' || req.url !== '/run') return reply(404, { error: 'route inconnue' });
+  let wanted;
+  try {
+    wanted = parseRequest(await readJson(req));
+  } catch (err) {
+    return reply(400, { error: err.message });
+  }
+  if (busy) return reply(409, { error: 'un run est déjà en cours sur ce runner' });
+  busy = true;
+  try {
+    return reply(200, await run(wanted));
+  } catch (err) {
+    return reply(500, { error: err.message });
+  } finally {
+    busy = false;
+  }
+}).listen(PORT, () => console.log(`e2e-runner en écoute sur :${PORT}`));

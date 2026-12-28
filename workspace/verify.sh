@@ -29,7 +29,7 @@
 # jetons sont des chaînes factices, le serveur MCP est un faux (tests/faux_mcp.py).
 # Tout est supprimé à la sortie (sauf --garder).
 #
-# Réglages : WS_IMAGE (lab-workspace:dev) · WS_VERIFY_NAV_IMAGE (runner-runner:latest,
+# Réglages : WS_IMAGE (lab-workspace:dev) · WS_VERIFY_NAV_IMAGE (lab-runner:local,
 # toute image portant Playwright dans /app/node_modules) · WS_VERIFY_PROXY_IMAGE
 # (image portant le binaire `caddy`) · WS_MEM (2g) · WS_CPUS (1) · WS_PIDS (512) ·
 # WS_VERIFY_PREFIX (ws-test-image : préfixe des conteneurs et réseaux jetables) ·
@@ -42,7 +42,7 @@ set -uo pipefail
 
 ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMAGE="${WS_IMAGE:-lab-workspace:dev}"
-NAV_IMAGE="${WS_VERIFY_NAV_IMAGE:-runner-runner:latest}"
+NAV_IMAGE="${WS_VERIFY_NAV_IMAGE:-lab-runner:local}"
 PROXY_IMAGE="${WS_VERIFY_PROXY_IMAGE:-lucaslorentz/caddy-docker-proxy:ci-alpine}"
 MEM="${WS_MEM:-2g}"; CPUS="${WS_CPUS:-1}"; PIDS="${WS_PIDS:-512}"
 P="${WS_VERIFY_PREFIX:-ws-test-image}"

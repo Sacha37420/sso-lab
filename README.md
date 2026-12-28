@@ -777,7 +777,7 @@ Tous les `.env` sont ignorés par git. Chaque dossier contient un `.env.example`
 - **`HOST_DEV_ROOT`** (`.env` racine) : laisser vide dans le cas courant. À renseigner
   uniquement si ce dépôt est édité depuis un conteneur (ex. code-server) séparé de la machine
   qui héberge le démon Docker — sinon tout service montant le dépôt en lecture seule
-  (`lab-admin`, `runner`) verrait un dossier **vide** côté démon, en silence.
+  (`lab-admin`, `runner` pour le gabarit) verrait un dossier **vide** côté démon, en silence.
 - **Convention de nommage des identifiants de base** : une app sur l'instance `postgres`
   déclare `DB_PASSWORD` ; une app sur `postgis` déclare `POSTGIS_PASSWORD` (jamais
   `DB_PASSWORD`). C'est ce nom de clé — pas `DB_HOST` — qui fait que `reset_url.sh` sait quoi
@@ -1115,10 +1115,11 @@ Le spec est présent dans toutes les apps où il s'applique. **Deux apps n'en on
 dessein** : `arbre-genealogique` (aucun groupe requis) et `traitement-de-fichiers-compils` (page
 publique, atelier dans le navigateur) ; leur feuille de route porte la ligne
 `cloisonnement : aucun — <raison>`, et leur protection est tenue par leurs tests backend. Pour
-elles le runner répond `[]` : cela veut dire « aucun test trouvé », **jamais** « tout va bien ».
+elles le verdict est `absent` : cela veut dire « aucun test trouvé », **jamais** « tout va bien ».
 
-- **`runner/`** (racine, comme `infra/`/`sso-lab/`) : conteneur unique Playwright + Chromium
-  pour tout le lab, réseau `sso-net` uniquement, jamais exposé. Il joue **toujours le spec du
+- **`runner/`** (racine, comme `infra/`/`sso-lab/`) : Playwright + Chromium pour tout le lab, jamais
+  exposé. Deux conteneurs : `lab-runner`, le navigateur, sur un réseau fermé, sans dépôt ni secret ;
+  `lab-runner-relay`, son seul lien avec `sso-net` (voir `runner/README.md`). Il joue **toujours le spec du
   gabarit** (le fichier de l'app n'est qu'un signal de présence, jamais chargé).
 - **Qui lance les tests** : le moteur `lab-mcp`, et lui seul — après chaque déploiement par le
   chemin à portes, à la demande depuis la page d'un projet de `lab-admin` (ou l'outil MCP
@@ -1132,7 +1133,7 @@ elles le runner répond `[]` : cela veut dire « aucun test trouvé », **jamais
 
 | Réseau | Utilisé par |
 |---|---|
-| `sso-lab_sso-net` | Keycloak, LDAP, Caddy, oauth2-proxy, toutes les apps, `runner/` |
+| `sso-lab_sso-net` | Keycloak, LDAP, Caddy, oauth2-proxy, toutes les apps, `lab-runner-relay` |
 | `sso-lab_code-net` | `code-server` et `oauth2-proxy-code` **seulement** (rien d'autre ne doit joindre code-server) |
 | `dev-net` | PostgreSQL, PostGIS, pgAdmin, Keycloak (base `keycloak`), backends Django |
 | ponts `lws…` | espaces de travail (`ws-<uid>`) : ni l'hôte ni un autre pont Docker, sauf 80/443 (règles posées par le moteur) |

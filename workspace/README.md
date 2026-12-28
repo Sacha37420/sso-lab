@@ -505,9 +505,9 @@ webviews exigent un contexte sûr.
 Conteneurs jetables `ws-test-image-*`, réseaux jetables `ws-test-image-net*` (jamais `dev-net` ni
 `sso-net` ; préfixe réglable par `WS_VERIFY_PREFIX`), options d'enfermement d'I3, jetons factices,
 faux serveur MCP, faux agent ACP : aucun identifiant réel. Tout est supprimé à la sortie. Le
-navigateur est celui de l'image du runner du lab (`runner-runner:latest`, lancée comme conteneur
+navigateur est celui de l'image du runner du lab (`lab-runner:local`, lancée comme conteneur
 jetable sur le réseau jetable — le service `lab-runner` n'est pas touché, il ne joint d'ailleurs que
-`sso-net`) ; c'est une charge Playwright : la section 10c attend que le runner du lab soit libre.
+son relais) ; c'est une charge Playwright : la section 10c attend que le runner du lab soit libre.
 `WS_VERIFY_CAPTURES=<dossier>` garde les captures d'écran de la conversation (390 px et 1280 px).
 
 Pour l'essai du développeur, les essais (`tests/`) sont :

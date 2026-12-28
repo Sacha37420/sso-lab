@@ -290,8 +290,16 @@ if $GATED; then
   echo -e "\033[0;36m══ $APP_NAME — test de cloisonnement (lab-runner)\033[0m"
   CLOISON="non-lancé"
   _cloison() {
-    _run="$(docker exec lab-runner curl -s --max-time 900 -X POST -H 'Content-Type: application/json' \
-              -d "{\"app\":\"${APP_NAME}\"}" "http://localhost:4300/run" 2>/dev/null || true)"
+    # La demande porte les mots de passe des comptes de test : par un tube, jamais en argument.
+    local _req _rc=0
+    _req="$(python3 "$SCRIPT_DIR/lib/runner_request.py" "$APP_NAME" 2>&1)" || _rc=$?
+    case $_rc in
+      0) _run="$(docker exec -i lab-runner curl -s --max-time 900 -X POST -H 'Content-Type: application/json' \
+                   --data-binary @- "http://localhost:4300/run" <<< "$_req" 2>/dev/null || true)" ;;
+      3) _run="[]" ;;
+      *) _run="$(jq -n --arg e "$_req" '{error: $e}')" ;;
+    esac
+    unset _req
     case "$(jq -r 'if type == "array" then (if length == 0 then "absent" elif all(.[]; .status == "PASSED") then "ok" else "ko" end) else "non-lancé" end' <<< "$_run" 2>/dev/null)" in
       ok)     CLOISON="ok" ;;
       ko)     CLOISON="ko" ;;

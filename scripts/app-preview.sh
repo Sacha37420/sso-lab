@@ -416,7 +416,7 @@ fi
 {
   docker ps -a --format '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}' 2>/dev/null \
     | awk -F'\t' -v app="$NAME" '$2 != app { print $1; if ($2 == "infra" || $2 == "sso-lab" || $2 == "runner") print $3 }'
-  printf '%s\n' postgres postgis pgadmin keycloak openldap ldap phpldapadmin caddy code-server oauth2-proxy lab-runner
+  printf '%s\n' postgres postgis pgadmin keycloak openldap ldap phpldapadmin caddy code-server oauth2-proxy lab-runner lab-runner-relay
   registry_all_apps || true
 } | sort -u > "$TMP/reserved"
 # Ports permis : AUCUN (4ᵉ argument vide). Dossier de l'app : la copie.

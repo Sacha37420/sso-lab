@@ -17,23 +17,37 @@ const testDir = process.env.E2E_TEST_DIR ?? process.cwd();
 const testMatch = ['cloisonnement.spec.ts', ...(process.env.E2E_GESTES ? ['gestes.spec.ts'] : [])];
 //
 // E2E_DOMAIN (posé par server.js avant de lancer Playwright) : remappe la
-// résolution DNS du domaine public vers le conteneur `caddy` (réseau sso-net
-// partagé). Sans ça, Chromium sortirait vers l'IP WAN publique pour ensuite
-// rentrer sur le même réseau — hairpin NAT, pas garanti sur toutes les box
-// (cf. reset_url.sh). SNI/Host restent le vrai domaine : le certificat Caddy
+// résolution DNS du domaine public vers le relais du runner, qui mène à `caddy`
+// et à rien d'autre (relay.js). Tout autre nom échoue tout de suite : une page
+// qui appelle Internet ne fait pas attendre le test, et le réseau du conteneur
+// est fermé de toute façon. SNI/Host restent le vrai domaine : le certificat Caddy
 // valide normalement, et l'URI de retour est celle du domaine public, que le
 // client Keycloak déclare déjà (plus de joker `*` depuis le 2026-11-01 :
 // create-app-client.sh --prune-uris), donc rien à adapter côté redirection OAuth.
 const domain = process.env.E2E_DOMAIN;
-const resolverArgs = domain ? [`--host-resolver-rules=MAP ${domain} caddy`] : [];
+const resolverArgs = domain
+  ? [`--host-resolver-rules=MAP ${domain}:443 relais:8443,MAP * ~NOTFOUND,EXCLUDE relais`]
+  : [];
 
 export default defineConfig({
   testDir,
   testMatch,
   timeout: 30_000,
+  // Le conteneur est en lecture seule, sauf /tmp.
+  outputDir: '/tmp/test-results',
   use: {
     headless: true,
-    trace: 'retain-on-failure',
-    launchOptions: { args: resolverArgs },
+    // Une trace garderait les valeurs saisies, mots de passe compris.
+    trace: 'off',
+    // Banc d'essai seulement (tests/run.sh) : faux site au certificat auto-signé.
+    ignoreHTTPSErrors: process.env.RUNNER_BANC === '1',
+    launchOptions: {
+      args: resolverArgs,
+      // Bac à sable de Chromium : le processus qui exécute la page d'une app ne
+      // voit ni les fichiers ni les processus du conteneur (seccomp.json).
+      chromiumSandbox: true,
+      // Sans quoi Chromium hérite de l'environnement du test, mots de passe compris.
+      env: { PATH: process.env.PATH ?? '', HOME: '/tmp' },
+    },
   },
 });

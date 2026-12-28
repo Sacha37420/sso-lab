@@ -128,7 +128,7 @@ la session pousse encore avec le `gh` de l'hôte (portée `delete_repo`), faute 
   où il s'applique. **Deux apps n'en ont pas, à dessein** : `arbre-genealogique` (aucun groupe
   requis) et `traitement-de-fichiers-compils` (page publique en `check-sso`, atelier dans le
   navigateur) — leur protection est entièrement dans l'API, tenue par leurs tests backend.
-  Pour elles le runner répond `[]`, ce qui veut dire « aucun test », jamais « tout va bien ».
+  Pour elles le verdict est `absent`, ce qui veut dire « aucun test », jamais « tout va bien ».
   Leur feuille de route porte la ligne `cloisonnement : aucun — <raison>`, que `validate-app.sh`
   accepte (avertissement) **pour une app du superutilisateur seulement** (2026-11-01) : un
   développeur ne soustrait pas lui-même son app au test.
@@ -197,7 +197,7 @@ la bascule » en fin de section). Contrat complet, interfaces et preuves : `chan
   l'ancienne version en service (pas de `clean2.sh` ni de `down` sur ce chemin).
 - **Toute app vit dans `deploiement/<app>`** (sous-module). Les nouvelles y naissent ; une app
   historique reste à la racine jusqu'à sa bascule. Ne jamais écrire `$ROOT/<app>` en dur :
-  `registry_app_dir` (shell), `appDir` (`runner/lib/resolve-app.js`), `app_dir`
+  `registry_app_dir` (shell), `scripts/lib/runner_request.py`, `app_dir`
   (`lab-admin/backend/api/lab_groups.py`) appliquent la même règle — `deploiement/` d'abord.
 - **Un déploiement ou un build à la fois sur l'hôte** : `scripts/lab-lock.sh <commande>` (code 75 si
   occupé). `setup2.sh` le prend lui-même ; ne jamais poser un `flock` à part.
@@ -230,7 +230,7 @@ la bascule » en fin de section). Contrat complet, interfaces et preuves : `chan
   `sso-lab/docker-compose.yml`) : il monte tout le dépôt, le socket Docker, `~/.ssh` et
   `~/.claude` — y entrer vaut un accès root à l'hôte. Il était ouvert à `developers` jusqu'au
   2026-10-11 (constaté par audit, refermé). **Ne jamais y remettre `developers`.** `e2e_member`
-  n'est plus dans `admins` depuis le 2026-11-01 (il y entrait, et le runner lit son mot de passe) :
+  n'est plus dans `admins` depuis le 2026-11-01 (il y entrait, et le runner reçoit son mot de passe) :
   ne pas l'y remettre. Après un changement de groupe dans l'annuaire, le mapper LDAP de Keycloak
   (`LDAP_ONLY`) garde l'ancien état en cache : `POST /admin/realms/ssolab/clear-user-cache`.
 - **Comptes d'envoi d'email (SMTP)** : mot de passe en écriture seule (jamais rendu, jamais
@@ -1838,19 +1838,25 @@ Seule exception : `storage/frontend/e2e/gestes.spec.ts` (25 gestes), joué à la
 
 ### Architecture
 
-- **`runner/`** (racine du dépôt, comme `infra/`/`sso-lab/` — pas un sous-module) : conteneur
-  unique portant Playwright + Chromium pour tout le lab. Jamais dans l'image d'une app (contrainte
-  2 vCPU/16 Go — voir `to_do_3D.md` pour le même principe côté atelier-3d). Réseau `sso-net`
-  uniquement, monte tout le dépôt en lecture seule (`${HOST_DEV_ROOT}`, voir ci-dessous), **jamais
-  exposé** (pas de port publié, pas de label Caddy) — atteint uniquement par nom de conteneur
-  (`lab-runner`) depuis `lab-admin` (worker Celery) ou via `docker exec` depuis `setup_unit.sh`.
+- **`runner/`** (racine du dépôt, comme `infra/`/`sso-lab/` — pas un sous-module) : Playwright +
+  Chromium une seule fois pour tout le lab, jamais dans l'image d'une app (2 vCPU/16 Go). **Deux
+  conteneurs, jamais exposés** (isolés le 2026-12-28, R1) : `lab-runner`, le navigateur, sur un réseau
+  fermé (`lab-runner-net`), sans root ni capacité, en lecture seule, **sans dépôt monté ni secret**
+  (seul montage : le dossier `e2e/` du gabarit) ; `lab-runner-relay`, seul sur `sso-net`, sous l'alias
+  `lab-runner`, avec deux passages fixes : l'API (4300) et la sortie vers Caddy (443). **Ne jamais
+  remettre `lab-runner` sur `sso-net`, ni lui monter le dépôt ou un `.env`** : il ouvre des pages
+  écrites par des développeurs. C'est l'**appelant** (moteur, `setup_unit.sh`) qui compose la demande,
+  mots de passe `e2e_*` compris, par `scripts/lib/runner_request.py` — sa sortie ne va que dans un tube.
+  Runner et moteur se déploient ensemble (la demande a changé de forme). Banc :
+  `bash runner/tests/run.sh`, et `LAB_ROOT=… … --reel <app>…` contre de vraies apps. Le profil
+  `runner/seccomp.json` est nécessaire au bac à sable de Chromium.
   Son Chromium **ne décode pas le H.264** (pas de Chrome dans le runner, décision actée) : une
   lecture vidéo H.264 (`peripheriques`) ne se vérifie que dans un vrai navigateur, à la main.
 - **Deux comptes LDAP synthétiques** (`sso-lab/ldap/init.ldif`) : `e2e_member`, membre de **tous**
   les groupes existants **sauf `admins`** (depuis le 2026-11-01 : `admins` ouvre `/code`, donc l'hôte) (toujours le cas « membre » positif, quelle que soit l'app testée), et
   `e2e_outsider`, membre d'**aucun** groupe (toujours le cas « non-membre » négatif — aucune
   maintenance requise). Leurs mots de passe rotent normalement avec `rotate-ldap-user-passwords.sh`
-  — le runner relit toujours la valeur courante dans `sso-lab/.env`, jamais de cache.
+  — `runner_request.py` relit la valeur courante dans `sso-lab/.env` à chaque test, jamais de cache.
   - `e2e_member` porte une adresse **factice** `e2e_member@ssolab.local` (2026-08-09). Elle est
     indispensable : `api/authentication.py` refuse tout token sans claim `email`, donc sans elle ce
     compte passait le flow de page mais prenait un **403 sur le moindre appel API** — il ne
@@ -1876,19 +1882,22 @@ Seule exception : `storage/frontend/e2e/gestes.spec.ts` (25 gestes), joué à la
   est supprimé : ne pas le réintroduire.
 - **Le runner joue toujours le spec du gabarit** (2026-10-31, chantier « urgences ») : la présence de
   `<app>/frontend/e2e/cloisonnement.spec.ts` n'est qu'un signal, son contenu n'est jamais lu ni
-  chargé — un dépôt de développeur ne fait donc exécuter aucun code au runner. Nom d'app hors
+  chargé — un dépôt de développeur ne fait donc exécuter aucun code au runner. Depuis le 2026-12-28, le test
+  ne tape les mots de passe que sur une page **servie par Keycloak** (réponse de navigation, pas
+  `page.url()`) : une app pouvait dessiner un faux formulaire. Nom d'app hors
   `^[a-z][a-z0-9-]{0,62}$` → 400. Changer le test = changer le gabarit. `runner/playwright.config.ts`
   sert aussi à `storage/frontend/e2e/jouer-gestes.sh` (variable `E2E_GESTES`). Voir `runner/README.md`.
 - Un seul run à la fois, lab-wide : mutex en mémoire côté runner (409 si déjà occupé) ; le moteur
   attend son tour au lieu d'échouer. Tout script ou agent qui lance un navigateur dans
   `lab-runner` doit d'abord vérifier qu'aucun autre n'y tourne.
-- Une réponse `[]` du runner signifie « aucun test trouvé », jamais « tout va bien » : le moteur la
-  rend comme un verdict `absent`, et un projet neuf sans spec est refusé au déploiement.
+- Une app sans spec n'est pas envoyée au runner (`runner_request.py` rend le code 3) : le moteur
+  rend le verdict `absent`, jamais « tout va bien », et un projet neuf sans spec est refusé au déploiement.
 
 
 ### `HOST_DEV_ROOT` — piège à connaître avant de toucher au montage `/mnt/dev`
 
-`lab-admin` et `runner/` montent tout le dépôt en lecture seule (`${HOST_DEV_ROOT}:/mnt/dev:ro`).
+`lab-admin` monte tout le dépôt en lecture seule (`${HOST_DEV_ROOT}:/mnt/dev:ro`), et `runner/` le
+dossier `e2e/` du gabarit par la même variable.
 Si ce dépôt est édité depuis un conteneur (ex. `code-server`) **séparé** de la machine qui héberge
 le démon Docker, un chemin relatif (`../`) se résout différemment selon l'endroit d'où
 `docker compose` est invoqué et peut monter un dossier **vide** côté démon, en silence (pas

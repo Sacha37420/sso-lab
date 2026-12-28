@@ -94,6 +94,10 @@ unit("deploiement/delta", dep("gamma"))
 unit("deploiement/epsilon", dep())
 unit("deploiement/zeta", dep())
 write("deploiement/zeta/frontend/e2e/cloisonnement.spec.ts", "// spec\n")
+# Ce que scripts/lib/runner_request.py lit pour composer la demande au runner.
+write("deploiement/zeta/docker-compose.yml",
+      'services: {}\n# caddy.handle_path: "/zeta-api/*"\n# caddy.handle_path: "/zeta-web/*"\n')
+write("sso-lab/.env", "E2E_MEMBER_PASSWORD=mdp-membre\nE2E_OUTSIDER_PASSWORD='mdp-dehors'\n")
 unit("deploiement/eta", dep())
 unit("deploiement/mdev", dep())
 PS = os.path.join(ROOT, ".ps")
@@ -154,11 +158,12 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 RUNNER_GATE = threading.Event()
 RUNNER_GATE.set()
 RUNNER_HIT = threading.Event()
+RUNNER_ASKED: list = []
 
 
 class _Runner(http.server.BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        RUNNER_ASKED.append(json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0))))
         RUNNER_HIT.set()
         RUNNER_GATE.wait(60)
         self.send_response(200)
@@ -682,6 +687,9 @@ class T3_Installation(unittest.TestCase):
             status, tests_all = web("POST", "/tests/run-all")
             self.assertEqual(status, 200, tests_all)
             self.assertTrue(RUNNER_HIT.wait(20))
+            self.assertEqual(RUNNER_ASKED[-1], {
+                "app": "zeta", "path": "/zeta-web", "domain": DOMAIN,
+                "member_password": "mdp-membre", "outsider_password": "mdp-dehors"})
             self.assertEqual(web("GET", f"/jobs/{tests_all['job_id']}?tail=0")[1]["state"], "running")
             status, data = web("POST", "/tests/run-all")
             self.assertEqual((status, data["error"]), (409, "job_exists"), "tests_all reste unique")
@@ -691,6 +699,8 @@ class T3_Installation(unittest.TestCase):
         finally:
             RUNNER_GATE.set()
         wait_job(tests_all["job_id"])
+        self.assertNotIn("mdp-", json.dumps(web("GET", f"/jobs/{tests_all['job_id']}")[1]),
+                         "aucun mot de passe dans le journal du job")
         self.assertEqual(wait_job(mods["job_id"])["state"], "succeeded")
 
     def test_6_verrou_occupe(self):
