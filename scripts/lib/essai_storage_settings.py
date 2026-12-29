@@ -10,8 +10,14 @@ DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': '/essai/storage.sqlite3',
-        # gunicorn sert huit fils : attendre le verrou d'écriture plutôt que d'échouer.
-        'OPTIONS': {'timeout': 20},
+        # gunicorn sert huit fils, et chaque requête note l'utilisateur : attendre le verrou d'écriture
+        # plutôt que d'échouer. Le délai seul ne suffit pas — une transaction qui lit puis écrit échoue
+        # aussitôt (« database is locked », une vignette sur cinq en 500, atelier-3d) : la prendre en écriture d'emblée.
+        'OPTIONS': {
+            'timeout': 20,
+            'transaction_mode': 'IMMEDIATE',
+            'init_command': 'PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;',
+        },
     }
 }
 MEDIA_ROOT = '/essai/media'
