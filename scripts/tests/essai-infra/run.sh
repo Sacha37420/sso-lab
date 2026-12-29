@@ -143,6 +143,10 @@ rmdir "$W/frontend/e2e/parcours"; ln -s /etc "$W/frontend/e2e/parcours"; lab app
 check "dossier de scénarios en lien symbolique refusé" '[[ $RC == 1 ]] && jq -e ".step == \"source\"" <<< "$RES" > /dev/null' "$RES"
 rm "$W/frontend/e2e/parcours"; lab app-preview-e2e.sh $U mon-app
 check "projet sans dossier de scénarios : l'accueil du gabarit est joué" 'jq -e ".cases | length == 1 and (.[0].title | startswith(\"accueil-du-gabarit\"))" <<< "$RES" > /dev/null' "$RES"
+docker stop -t 1 $N-backend > /dev/null; lab app-preview-e2e.sh $U mon-app
+check "backend arrêté : rien n'est jugé" '[[ $RC == 1 ]] && jq -e ".step == \"essai\" and (.error | contains(\"backend\"))" <<< "$RES" > /dev/null' "$RES"
+docker start $N-backend > /dev/null; lab app-preview-e2e.sh $U mon-app
+check "backend tout juste relancé : attendu, puis joué" 'jq -e ".ok and (.cases | length > 0)" <<< "$RES" > /dev/null' "$RES"
 OUT="$("${ENVV[@]}" bash "$R/scripts/app-preview-e2e.sh" $U mon-app 2>&1)"; RC=$?; check "refusé sans le verrou" '[[ $RC == 2 && "$OUT" == *"sous le verrou"* ]]'
 check "aucun compte jetable ni conteneur ne reste" '[[ "$(kc "/users?search=essai-$U-")" == "[]" && -z "$(docker ps -aq --filter name=$N-parcours)" && -z "$(docker network ls -q --filter name=$N-parcours)" ]]'
 check "groupes d'essai retirés du client" '! kc "/clients?clientId=$N" | grep -q lab-essai-groupes'
