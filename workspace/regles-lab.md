@@ -53,6 +53,8 @@ développeur. Ces règles s'imposent à toute IA comme à tout humain. Les règl
   service : un lot n'est livré que par un commit poussé, `deploy`, et ses tests verts.
 - **L'essai a sa propre base** (un schéma à part, vide au départ), jamais les données en service :
   crée-y les données dont tu as besoin, n'attends pas d'y retrouver celles de l'app.
+- Un service qui n'a rien à faire dans un essai (accès externe aux données réelles) porte l'étiquette Compose
+  `lab.essai: "non"` : il en est retiré.
 - Une seule adresse par développeur : construire l'essai d'un autre projet remplace le précédent.
   Elle est réservée aux groupes requis du projet, et démontée d'office après quelques heures.
 - **Il a aussi son compte de service et son `storage`**, jetables : les appels de l'app à `storage`

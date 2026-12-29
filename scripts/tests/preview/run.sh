@@ -262,7 +262,7 @@ rm -f "$W/.lab-essai.compose.json"
 section "3. Réécriture entière ou refusée"
 # rw <description> <motif attendu dans les raisons> — le compose du dossier de travail vient d'être modifié
 rw() { reset_state; pv up "$U" mon-app; local motif="$2"; check "$1 → refus à l'étape rewrite" '[[ $RC -eq 1 && "$(step)" == "rewrite" ]] && has_reason "$motif"' "step=$(step) : $(reasons | head -2)"; check "   … et rien n'est réécrit à moitié (aucun compose d'essai produit)" '[[ ! -e "$(last_build)/.lab-essai.compose.json" ]]'; }
-for cible in "/storage/*" "/*" "/dev-autre/*" "/mon-app-admin/*" "/mon-appX/*"; do
+for cible in "/storage/*" "/*" "/dev-autre/*" "/mon-appX/*"; do
   mkapp mon-app mon-app developers
   sed -i "s|caddy.handle_path: \"/mon-app-api/\*\"|caddy.handle_path: \"$cible\"|" "$W/docker-compose.yml"
   rw "étiquette Caddy vers $cible" "ne sait déplacer que"
@@ -283,6 +283,43 @@ rw "volume au nom imposé d'une autre app" "nom imposé"
 mkapp mon-app mon-app developers
 echo "  ceci: [n'est pas du YAML" >> "$W/docker-compose.yml"
 rw "docker-compose.yml illisible" "illisible"
+
+# ── Services et chemin en plus (craft-lab, robot-lab, code-route, atelier-3d, carto-lab) ──
+# plus <lignes YAML du worker> — ajoute un relais à chemin propre et un worker, sur les réseaux partagés
+plus() { mkapp mon-app mon-app developers; mkdir -p "$W/relay"; echo "FROM scratch" > "$W/relay/Dockerfile"
+  echo "const B = process.env.B || 'http://mon-app-backend:8000'; const autre = 'http://autre-app-backend:8000';" > "$W/relay/server.js"
+  cat >> "$W/docker-compose.yml" <<EOF
+  relay:
+    build: ./relay
+    container_name: mon-app-relay
+    environment: {BACKEND_INTERNAL_URL: "http://mon-app-backend:8000", BROKER: "redis://redis:6379/0"}
+    networks: [sso-net, dev-net]
+    labels:
+${2:-      lab.autre: "x"}
+      caddy: "\${DOMAIN}"
+      caddy.handle_path: "/mon-app-relay/*"
+      caddy.handle_path.reverse_proxy: "{{upstreams 4310}}"
+  mon-app-worker:
+    build: ./backend
+    container_name: mon-app-worker
+    depends_on: [relay]
+    networks: [dev-net]
+$1
+EOF
+}
+relais_nomme() { echo '# relayUrl: "wss://${DOMAIN}/mon-app-relay/ws"' >> "$W/frontend/nginx-entrypoint.sh"; }
+plus ""
+rw "chemin en plus absent de nginx-entrypoint.sh (l'essai appellerait l'app en service)" "mon-app-relay n.est pas nommé"
+plus ""; relais_nomme; reset_state; pv up "$U" mon-app; B="$(last_build)"
+check "relais et worker : acceptés par le contrôle de sûreté" '[[ "$(step)" == schema ]]' "step=$(step) : $(reasons | head -3)"
+check "   … renommés au nom de l'essai, dépendance suivie" '[[ "$(compose -c ".services | keys")" == "[\"backend\",\"$N-relay\",\"$N-worker\",\"frontend\"]" && "$(compose -r ".services[\"$N-worker\"].depends_on | keys[0]")" == "$N-relay" ]]' "$(compose -c '.services | keys')"
+check "   … chemin rangé sous celui de l'essai, des deux côtés" '[[ "$(compose -r ".services[\"$N-relay\"].labels[\"caddy.handle_path\"]")" == "/$N/_relay/*" ]] && grep -qF "}/$N/_relay/ws" "$B/frontend/nginx-entrypoint.sh"'
+check "   … le backend appelé est celui de l'essai, jamais celui en service (compose et code)" '[[ "$(compose -r ".services[\"$N-relay\"].environment.BACKEND_INTERNAL_URL")" == "http://$N-backend:8000" ]] && grep -qF "http://$N-backend:8000" "$B/relay/server.js" && ! grep -rqF --exclude=docker-compose.yml "//mon-app-backend" "$B"'
+check "   … les autres adresses ne bougent pas" 'grep -qF "http://autre-app-backend:8000" "$B/relay/server.js" && [[ "$(compose -r ".services[\"$N-relay\"].environment.BROKER")" == "redis://redis:6379/0" ]]'
+plus '    labels: {lab.essai: "non"}'; relais_nomme; reset_state; pv up "$U" mon-app
+check "service déclaré hors essai (lab.essai: non) : retiré" '[[ "$(step)" == schema && "$(compose -c ".services | keys")" != *worker* ]]' "step=$(step) : $(reasons | head -3)"
+plus "" '      lab.essai: "non"'; relais_nomme
+rw "service hors essai dont un autre dépend" "déclaré hors essai"
 
 # ══════════════════════════════════════════════════════════════════════════════
 section "4. Contournements : la copie RÉÉCRITE passe le contrôle de sûreté complet"
@@ -327,7 +364,10 @@ p = sys.argv[1]; s = open(p).read()
 s += "  keycloak:\n    image: nginx:alpine\n    networks: [sso-net]\n"
 open(p, "w").write(s)
 PY
-vd "service nommé keycloak sur sso-net (usurpation DNS)" service
+reset_state; pv up "$U" mon-app
+check "service nommé keycloak sur sso-net : ne porte que le nom de l'essai (aucune usurpation DNS)" '[[ "$(step)" == schema && "$(compose -c ".services | keys")" == "[\"backend\",\"$N-keycloak\",\"frontend\"]" ]]' "step=$(step) $(compose -c '.services | keys')"
+sed -i 's|    networks: \[sso-net\]$|    networks: {sso-net: {aliases: [keycloak]}}|' "$W/docker-compose.yml"
+vd "   … et un alias keycloak" network
 inj '    labels:
       caddy: "autre.exemple.test"
       caddy.handle_path: "/mon-app-api/*"
