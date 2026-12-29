@@ -117,6 +117,19 @@ docker run -d --name "$BOX-relais" "${LOCKED[@]}" --pids-limit 64 -m 128m --netw
     -e RELAIS_WEB_SEUL=1 "$IMAGE" node relay.js > /dev/null \
   && docker network connect "$SSO_NET" "$BOX-relais" || fail navigateur "relais du parcours impossible"
 
+# Un backend tout juste construit crée ses tables avant d'écouter (plus d'une minute pour certaines
+# apps) : jouer trop tôt donnerait des 502 qui ne disent rien de l'app. Sans réponse, on n'a rien jugé.
+if [[ -n "$(docker ps -aq --filter "name=^${NAME}-backend$" 2>/dev/null)" ]]; then
+  _end=$((SECONDS + ${LAB_PREVIEW_API_WAIT:-240}))
+  until docker exec "$BOX-relais" node -e \
+      'require("net").connect(8000, process.argv[1]).on("connect", () => process.exit(0)).on("error", () => process.exit(1))' \
+      "$NAME-backend" > /dev/null 2>&1; do
+    [[ -n "$(docker ps -q --filter "name=^${NAME}-backend$" 2>/dev/null)" ]] || fail essai "le backend de l'essai s'est arrêté — voir le journal de sa construction"
+    (( SECONDS < _end )) || fail essai "le backend de l'essai ne répond toujours pas (migrations en cours, ou bloqué)"
+    sleep 2
+  done
+fi
+
 # Tout passe par l'entrée standard : ni montage, ni secret dans les arguments ou `docker inspect`.
 printf '%s' "$PASSWORD" > "$TMP/pw"
 jq -c --arg d "$DOMAIN_VAL" --arg n "$NAME" --arg u "$ACCOUNT" --rawfile p "$TMP/pw" \
