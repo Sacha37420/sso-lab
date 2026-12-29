@@ -416,7 +416,7 @@ _uses="$("${PY[@]}" storage-rewrite "$NEW" "$NAME" 2> "$TMP/err")" || fail rewri
 ENV_ERR=""
 if [[ ! -f "$APP_DIR/.env" || -L "$APP_DIR/.env" ]]; then
   ENV_ERR="le projet n'a pas de .env de service (jamais déployé ?)"
-elif ! LABP_STORAGE="$USES_STORAGE" LABP_SERVICE_SECRET="$SERVICE_SECRET" LABP_NAME="$NAME" LABP_SLUG="$SLUG" LABP_DOMAIN="$DOMAIN_VAL" LABP_OWNER="$OWNER" LABP_SUPERUSER="$IS_SU" LABP_SCHEMA_SUFFIX="$SCHEMA_SUFFIX" \
+elif ! LABP_HOSTS="$(jq -c .hosts "$TMP/rewrite.json")" LABP_STORAGE="$USES_STORAGE" LABP_SERVICE_SECRET="$SERVICE_SECRET" LABP_NAME="$NAME" LABP_SLUG="$SLUG" LABP_DOMAIN="$DOMAIN_VAL" LABP_OWNER="$OWNER" LABP_SUPERUSER="$IS_SU" LABP_SCHEMA_SUFFIX="$SCHEMA_SUFFIX" \
        LABP_GROUPS="$GROUPS_CSV" LABP_REALM="ssolab" LABP_SERVER_URL_LAN="$(_kv "$ROOT/bbox.env" SERVER_URL_LAN)" \
        LABP_SERVER_URL_WAN="$(_kv "$ROOT/bbox.env" SERVER_URL_WAN)" LABP_PORT_KEYCLOAK="$(_kv "$ROOT/sso-lab/.env" PORT_KEYCLOAK)" \
        "${PY[@]}" env "$APP_DIR/.env" "$TMP/env" "$TMP/env.json" > "$TMP/env.reasons" 2>&1; then

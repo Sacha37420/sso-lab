@@ -246,6 +246,93 @@ def inside(path, root):
     return real == root or real.startswith(root + os.sep)
 
 
+def drop_services(services):
+    """`lab.essai: "non"` : service que l'app déclare sans objet dans un essai (accès externe à ses données
+    réelles, client Keycloak à lui…). Retiré ; refus si un service gardé en dépend."""
+    def labels(svc):
+        raw = svc.get("labels") if isinstance(svc, dict) else None
+        if isinstance(raw, list):
+            raw = dict(str(i).partition("=")[::2] for i in raw)
+        return raw if isinstance(raw, dict) else {}
+    gone = [n for n, svc in services.items() if str(labels(svc).get("lab.essai", "")).strip().lower() == "non"]
+    for n in gone:
+        services.pop(n)
+    return [f"[rewrite] service `{shown(n)}` : dépend de `{shown(d)}`, déclaré hors essai"
+            for n, svc in services.items() if isinstance(svc, dict) for d in (svc.get("depends_on") or []) if d in gone]
+
+
+def rename_shared(model, services, name, app, hosts, reasons):
+    """Sur dev-net/sso-net, un nom de service est un nom DNS vu de toutes les apps : hors `backend` et
+    `frontend`, le service y prend le nom de l'essai (celui qu'exige le contrôle de sûreté)."""
+    shared = {k for k, n in (model.get("networks") or {}).items() if isinstance(n, dict) and n.get("external")}
+    new = {}
+    for sname, svc in services.items():
+        if isinstance(svc, dict) and sname not in ("backend", "frontend") and shared & set(svc.get("networks") or []):
+            short = sname[len(app) + 1:] if app and sname.startswith(app + "-") else sname
+            new[sname] = short if short.startswith(name + "-") else f"{name}-{short}"
+    if not new:
+        return services
+    out = {}
+    for sname, svc in services.items():
+        if isinstance(svc, dict):
+            if svc.get("links") or svc.get("volumes_from"):
+                reasons.append(f"[rewrite] service `{shown(sname)}` : `links`/`volumes_from` non pris en charge par un essai")
+            deps = svc.get("depends_on")
+            if isinstance(deps, dict):
+                svc["depends_on"] = {new.get(d, d): v for d, v in deps.items()}
+            elif isinstance(deps, list):
+                svc["depends_on"] = [new.get(d, d) for d in deps]
+        key = new.get(sname, sname)
+        if key in out or (key != sname and key in services):
+            reasons.append(f"[rewrite] service `{shown(sname)}` : son nom d'essai « {key} » est déjà pris")
+        if key != sname:
+            for host, target in list(hosts.items()):
+                if target == f"{name}-{sname}":
+                    hosts[host] = key
+            hosts[sname] = key
+            svc["container_name"] = f"{name}-{key}"
+            if "hostname" in svc:
+                svc["hostname"] = svc["container_name"]
+        out[key] = svc
+    model["services"] = out
+    return out
+
+
+def host_re(hosts):
+    return re.compile(r"(//(?:[^/@\s'\"]*@)?)(%s)(?=[:/'\"`\s]|$)" % "|".join(
+        re.escape(h) for h in sorted(hosts, key=len, reverse=True)))
+
+
+def rewrite_hosts(model, build_dir, hosts):
+    """Une adresse interne écrite avec le nom d'un conteneur de l'app (http://craft-lab-backend:8000)
+    désigne l'app EN SERVICE : dans l'essai, elle désigne le conteneur de l'essai. Compose et sources."""
+    if not hosts:
+        return
+    pattern = host_re(hosts)
+
+    def fix(text):
+        return pattern.sub(lambda m: m.group(1) + hosts[m.group(2)], text)
+
+    def walk(value):
+        if isinstance(value, str):
+            return fix(value)
+        if isinstance(value, list):
+            return [walk(v) for v in value]
+        if isinstance(value, dict):
+            return {k: walk(v) for k, v in value.items()}
+        return value
+
+    for svc in model["services"].values():
+        for key in ("environment", "command", "entrypoint", "healthcheck"):
+            if key in svc:
+                svc[key] = walk(svc[key])
+    for path, text in source_files(build_dir):
+        new_text = fix(text)
+        if new_text != text:
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(new_text)
+
+
 def cmd_rewrite(model_file, build_dir, name, caddy_path, info_file):
     reasons = []
     with open(model_file, encoding="utf-8") as fh:
@@ -257,13 +344,23 @@ def cmd_rewrite(model_file, build_dir, name, caddy_path, info_file):
         print("[rewrite] docker-compose.yml : aucun service déclaré")
         return 1
 
+    reasons += drop_services(services)
+
     path_re = re.compile(r"^/%s(-api)?((?:/.*)?)$" % re.escape(caddy_path))
+    # Troisième chemin d'une app (/craft-lab-relay, /robot-lab-engine) : rangé SOUS celui de l'essai, que
+    # le contrôle de sûreté admet déjà. Caddy essaie le chemin le plus long d'abord.
+    extra_re = re.compile(r"^/%s-([a-z0-9][a-z0-9-]*)(/.*)$" % re.escape(caddy_path))
+    extras, hosts = {}, {}
     has_front = has_api = False
     front_contexts = []
 
     def new_path(value, where, key):
         nonlocal has_front, has_api
         m = path_re.match(value)
+        extra = None if m else extra_re.match(value)
+        if extra:
+            extras[extra.group(1)] = f"/{name}/_{extra.group(1)}"
+            return extras[extra.group(1)] + extra.group(2), "extra"
         if not m:
             reasons.append(f"[rewrite] {where} : étiquette `{shown(key)}: {shown(value)}` — un essai ne sait "
                            f"déplacer que /{caddy_path} et /{caddy_path}-api (les chemins de l'app)")
@@ -286,6 +383,8 @@ def cmd_rewrite(model_file, build_dir, name, caddy_path, info_file):
         # Aucun port publié : la section disparaît, d'où qu'elle vienne (le
         # modèle est résolu — une ancre YAML ou un `extends` sont déjà aplatis).
         svc.pop("ports", None)
+        if svc.get("container_name"):
+            hosts[str(svc["container_name"])] = f"{name}-{sname}"
         svc["container_name"] = f"{name}-{sname}"
         if "hostname" in svc:
             svc["hostname"] = f"{name}-{sname}"
@@ -343,6 +442,8 @@ def cmd_rewrite(model_file, build_dir, name, caddy_path, info_file):
             else:
                 front_contexts.append((sname, str(ctx)))
 
+    services = rename_shared(model, services, name, app, hosts, reasons)
+
     # Volumes et réseaux nommés explicitement « <app>-… » : l'essai a les siens.
     # Garder le nom ferait monter, par l'essai, les données de l'app en service.
     for section in ("volumes", "networks"):
@@ -367,7 +468,7 @@ def cmd_rewrite(model_file, build_dir, name, caddy_path, info_file):
 
     # ── Fichiers du frontend (remplacement textuel BORNÉ) ───────────────────────
     token_re = re.compile(r"(?<![A-Za-z0-9_.-])/%s(-api)?(?![A-Za-z0-9_-])" % re.escape(caddy_path))
-    edits = {}
+    edits, extras_seen = {}, set()
     for sname, ctx in front_contexts:
         rel = os.path.relpath(ctx, build_dir)
         for fname, needs in (
@@ -387,6 +488,11 @@ def cmd_rewrite(model_file, build_dir, name, caddy_path, info_file):
                 reasons.append(f"[rewrite] {label} illisible (texte UTF-8 attendu)")
                 continue
             new_text, count = token_re.subn(lambda m: f"/{name}{m.group(1) or ''}", text)
+            for word, target in extras.items():
+                new_text, found = re.subn(r"(?<![A-Za-z0-9_.-])/%s-%s(?![A-Za-z0-9_-])" % (re.escape(caddy_path), re.escape(word)),
+                                          lambda m, t=target: t, new_text)
+                if found:
+                    extras_seen.add(word)
             missing = [n for n in needs if n not in new_text]
             if missing or not count:
                 reasons.append(f"[rewrite] {label} : « /{caddy_path}/ »"
@@ -395,6 +501,9 @@ def cmd_rewrite(model_file, build_dir, name, caddy_path, info_file):
                                + ", ".join(missing or ["le chemin de l'app"]) + ")")
                 continue
             edits[path] = new_text
+    for word in sorted(set(extras) - extras_seen):
+        reasons.append(f"[rewrite] /{caddy_path}-{word} n'est pas nommé dans nginx-entrypoint.sh : l'essai appellerait "
+                       "l'app en service")
 
     if reasons:
         return finish(reasons)
@@ -402,6 +511,7 @@ def cmd_rewrite(model_file, build_dir, name, caddy_path, info_file):
     for path, text in edits.items():
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
+    rewrite_hosts(model, build_dir, hosts)
     out = os.path.join(build_dir, COMPOSE_NAME)
     if os.path.lexists(out):
         os.unlink(out)
@@ -409,7 +519,7 @@ def cmd_rewrite(model_file, build_dir, name, caddy_path, info_file):
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump(model, fh, ensure_ascii=False, indent=1)
     with open(info_file, "w", encoding="utf-8") as fh:
-        json.dump({"has_front": has_front, "has_api": has_api, "services": sorted(services),
+        json.dump({"has_front": has_front, "has_api": has_api, "services": sorted(services), "hosts": hosts,
                    "files": sorted(os.path.relpath(p, build_dir) for p in edits)}, fh)
     return 0
 
@@ -531,6 +641,11 @@ def cmd_env(service_env, out_file, info_file):
         for k, v in list(values.items()):
             values[k] = STORAGE_PATH_RE.sub(f"/{name}-storage-api", v)
         forced["STORAGE_INTERNAL_URL"] = forced["STORAGE_API_URL"] = f"http://{name}-{STORAGE_SERVICE}:8000"
+    hosts = json.loads(p.get("hosts") or "{}")
+    if hosts:
+        pattern = host_re(hosts)
+        for k, v in list(values.items()):
+            values[k] = pattern.sub(lambda m: m.group(1) + hosts[m.group(2)], v)
     for k in forced:
         if k not in values:
             order.append(k)
@@ -573,8 +688,8 @@ STORAGE_SKIP_DIRS = {"node_modules", ".git", "dist", "tests", "e2e", "migrations
 SHARE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 
-def cmd_storage_rewrite(build_dir, name):
-    uses, edits = False, {}
+def source_files(build_dir):
+    """(chemin, texte) de chaque fichier de code de la copie, hors tests."""
     for top, dirs, files in os.walk(build_dir, followlinks=False):
         dirs[:] = [d for d in dirs if d not in STORAGE_SKIP_DIRS]
         for fname in files:
@@ -589,10 +704,16 @@ def cmd_storage_rewrite(build_dir, name):
                     text = fh.read()
             except UnicodeDecodeError:
                 continue
-            uses = uses or bool(STORAGE_USE_RE.search(text))
-            new_text, count = STORAGE_PATH_RE.subn(f"/{name}-storage-api", text)
-            if count:
-                edits[path] = new_text
+            yield path, text
+
+
+def cmd_storage_rewrite(build_dir, name):
+    uses, edits = False, {}
+    for path, text in source_files(build_dir):
+        uses = uses or bool(STORAGE_USE_RE.search(text))
+        new_text, count = STORAGE_PATH_RE.subn(f"/{name}-storage-api", text)
+        if count:
+            edits[path] = new_text
     for path, text in edits.items():
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)

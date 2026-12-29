@@ -359,7 +359,12 @@ tests) est inchangé et l'essai n'y écrit rien. Contrat et rapports : `chantier
   `git status` du moteur y exécutait `core.fsmonitor`, un filtre ou un hook avec le socket Docker
   — un accès root à l'hôte pour tout développeur. Le clone est seulement créé ; le développeur
   fait son `git pull`. **Ne jamais lancer git, côté moteur, dans un dossier qu'un développeur écrit.**
-- Limites connues : app `postgis` et app à volume `external` non éprouvées ou refusées ; un chemin
+- **Services et chemins en plus** (2026-12-29) : sur les réseaux partagés, un service autre que `backend`/
+  `frontend` prend le nom de l'essai ; un troisième chemin (`/craft-lab-relay`) devient `/dev-<uid>/_relay` —
+  le contrôle de sûreté n'a pas été élargi ; une adresse interne écrite avec un nom de conteneur de l'app
+  (`http://craft-lab-backend:8000`, compose ou code) est réécrite vers l'essai, sinon il parlerait à l'app
+  en service. Étiquette `lab.essai: "non"` : service sans objet en essai (accès QGIS de `carto-lab`), retiré.
+- Limites connues : app à volume `external` refusée ; un chemin
   d'app écrit en dur ailleurs que dans `docker-compose.yml`, `nginx.conf` et `nginx-entrypoint.sh`
   n'est pas réécrit ; le superutilisateur ne peut construire l'essai d'un autre que par le MCP ou
   l'API, pas depuis l'interface.

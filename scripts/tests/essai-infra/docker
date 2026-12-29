@@ -9,6 +9,8 @@ if args[:1] == ["compose"] and "up" in args and "-f" in args and args[args.index
     with open(args[i]) as fh:
         model = json.load(fh)
     for net in model.get("networks", {}).values():
+        if not net.get("external"):
+            continue      # réseau privé de l'essai : il est déjà à lui
         net["name"] = {"dev-net": "zz-ei-dev", "sso-lab_sso-net": "zz-ei-sso"}[net["name"]]
     for svc in model["services"].values():
         svc["labels"] = {("zz" + k if k.startswith("caddy") else k): v for k, v in (svc.get("labels") or {}).items()}

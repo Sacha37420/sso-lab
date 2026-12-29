@@ -14,6 +14,8 @@ test("l'accueil s'affiche, connecté, sans erreur", async ({ page }) => {
   page.on('pageerror', (error) => problems.push(error.message));
   page.on('response', (response) => {
     const status = response.status();
+    // Pas d'IA Modal dans un essai : l'app l'affiche, ce n'est pas une panne.
+    if (response.url().endsWith('/api/ai-status/')) return;
     if (status === 401 || status === 403 || status >= 500) problems.push(`${status} ${response.url()}`);
   });
   await page.goto('./');
