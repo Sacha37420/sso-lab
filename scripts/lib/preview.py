@@ -686,6 +686,10 @@ def cmd_storage_add(build_dir, name, info_file):
 
 # ── parcours (chantier « essai-infra ») ───────────────────────────────────────
 PARCOURS_PATH = ("frontend", "e2e", "parcours")
+# Projet sans dossier de scénarios (toutes les apps d'avant le chantier « essai-infra ») : le parcours
+# d'accueil du gabarit, qui ne dépend d'aucune page, sous un nom qui dit d'où il vient.
+PARCOURS_DEFAUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_templates",
+                               "django-angular", "frontend", "e2e", "parcours", "accueil.spec.ts")
 PARCOURS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.ts$")
 PARCOURS_MAX_FILES, PARCOURS_MAX_BYTES = 40, 512 * 1024
 
@@ -696,8 +700,12 @@ def cmd_parcours(work):
         try:
             # Composant par composant, sans suivre de lien : le dossier est écrit par le développeur.
             fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except FileNotFoundError:
+            with open(PARCOURS_DEFAUT, encoding="utf-8") as fh:
+                json.dump([{"name": "accueil-du-gabarit.spec.ts", "text": fh.read()}], sys.stdout)
+            return 0
         except OSError:
-            print("[source] aucun scénario : le projet n'a pas de dossier " + "/".join(PARCOURS_PATH))
+            print("[source] aucun scénario : ce n'est pas un dossier : " + "/".join(PARCOURS_PATH))
             return 1
     reasons, files, total = [], [], 0
     for fname in sorted(os.listdir(fd)):

@@ -99,6 +99,8 @@ trap 'exit 1' INT TERM HUP
 
 "${PY[@]}" parcours "$WORK" > "$TMP/files" 2> "$TMP/err" || fail source "scénarios absents ou refusés" "$TMP/files"
 say "  scénarios : $(jq -r '[.[].name | select(endswith(".spec.ts"))] | join(", ")' "$TMP/files")"
+jq -e 'any(.name == "accueil-du-gabarit.spec.ts")' "$TMP/files" > /dev/null \
+  && say "  (le projet n'a pas de dossier frontend/e2e/parcours : seul l'accueil est vérifié)"
 
 drop_box
 PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"

@@ -55,7 +55,8 @@ docker exec zz-ei-pg psql -qU devuser -d postgres -c "CREATE ROLE dev_$U LOGIN P
 PORTS=$APP:18000:14000; [[ -z "$REEL" ]] || PORTS="$(grep -oE '127.0.0.1\}:[0-9]+' "$REEL/docker-compose.yml" | cut -d: -f2 | paste -sd: | sed "s/^/$APP:/")"
 R="$T/lab"; W="$T/work/$U/$APP"; S="$R/deploiement/$APP"
 mkdir -p "$S" "$W" "$R/sso-lab" "$R/infra" "$R/storage" "$R/runner" "$T/state" "$T/bin"
-cp -r "$REAL/scripts" "$R/scripts"; cp "$REAL/runner/seccomp.json" "$R/runner/"; cp "$HERE/docker" "$T/bin/docker"
+cp -r "$REAL/scripts" "$R/scripts"
+mkdir -p "$R/_templates/django-angular/frontend/e2e"; cp -r "$REAL/_templates/django-angular/frontend/e2e/parcours" "$R/_templates/django-angular/frontend/e2e/"; cp "$REAL/runner/seccomp.json" "$R/runner/"; cp "$HERE/docker" "$T/bin/docker"
 if [[ -n "$REEL" ]]; then git -C "$REEL" archive HEAD | tar -x -C "$W"
   [[ -d "$W/frontend/e2e/parcours" ]] || cp -r "$REAL/_templates/django-angular/frontend/e2e/parcours" "$W/frontend/e2e/"
 else cp -r "$HERE/app/." "$W/"; rm "$W/hostile.spec.ts"; fi
@@ -137,6 +138,10 @@ rm "$W/frontend/e2e/parcours/a.spec.ts"; ln -s /etc/hostname "$W/frontend/e2e/pa
 check "un lien symbolique est refusé" '[[ $RC == 1 ]] && jq -e ".step == \"source\" and .ok == false" <<< "$RES" > /dev/null' "$RES"
 rm "$W/frontend/e2e/parcours/a.spec.ts"; lab app-preview-e2e.sh $U mon-app
 check "aucun scénario n'est pas un succès" '[[ $RC == 1 ]] && jq -e ".step == \"source\"" <<< "$RES" > /dev/null' "$RES"
+rmdir "$W/frontend/e2e/parcours"; ln -s /etc "$W/frontend/e2e/parcours"; lab app-preview-e2e.sh $U mon-app
+check "dossier de scénarios en lien symbolique refusé" '[[ $RC == 1 ]] && jq -e ".step == \"source\"" <<< "$RES" > /dev/null' "$RES"
+rm "$W/frontend/e2e/parcours"; lab app-preview-e2e.sh $U mon-app
+check "projet sans dossier de scénarios : l'accueil du gabarit est joué" 'jq -e ".cases | length == 1 and (.[0].title | startswith(\"accueil-du-gabarit\"))" <<< "$RES" > /dev/null' "$RES"
 OUT="$("${ENVV[@]}" bash "$R/scripts/app-preview-e2e.sh" $U mon-app 2>&1)"; RC=$?; check "refusé sans le verrou" '[[ $RC == 2 && "$OUT" == *"sous le verrou"* ]]'
 check "aucun compte jetable ni conteneur ne reste" '[[ "$(kc "/users?search=essai-$U-")" == "[]" && -z "$(docker ps -aq --filter name=$N-parcours)" && -z "$(docker network ls -q --filter name=$N-parcours)" ]]'
 check "groupes d'essai retirés du client" '! kc "/clients?clientId=$N" | grep -q lab-essai-groupes'

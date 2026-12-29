@@ -939,7 +939,8 @@ mis en attente, il serait joué après lui), `503 unavailable`, `500 failed`.
 
 #### `POST /projects/<app>/preview/e2e` 🟡 (chantier « essai-infra » ; banc `scripts/tests/essai-infra/run.sh`) — **sans corps** → ticket de job
 Joue les **parcours** du projet (`frontend/e2e/parcours/*.spec.ts` de son dossier de travail, non commités
-compris) sur son adresse d'essai, connecté avec un compte jetable membre des groupes requis.
+compris) sur son adresse d'essai, connecté avec un compte jetable membre des groupes requis. Sans ce
+dossier, le parcours d'accueil du gabarit est joué (`accueil-du-gabarit.spec.ts`).
 `{"job_id", "kind": "preview_e2e", "app", "state": "queued", "jobs_ahead": 0}` ; résultat : §4. Mêmes
 droits que `POST …/preview`. Erreurs : celles de `POST …/preview`, plus **`409 no_preview`** (l'adresse ne
 montre pas ce projet, ou l'essai ne tourne pas). `409 job_exists` : un essai se construit ou des parcours
