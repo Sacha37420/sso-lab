@@ -334,7 +334,8 @@ tests) est inchangé et l'essai n'y écrit rien. Contrat et rapports : `chantier
   ne pas l'y soumettre ni laisser un dépôt poser ce nom. `down` supprime fichiers et compte de service, pas le
   schéma `__essai`. Restent absents : rôles d'administration du realm (restauration, peripheriques), IA Modal.
 - **Parcours connectés** (`scripts/app-preview-e2e.sh`, outil `preview_e2e`, `lab-essai parcours`) :
-  scénarios `frontend/e2e/parcours/*.spec.ts` du dossier de travail, joués sur l'essai. Ce code n'est **pas de
+  scénarios `frontend/e2e/parcours/*.spec.ts` du dossier de travail, joués sur l'essai (sans ce dossier :
+  le parcours d'accueil du gabarit, sous le nom `accueil-du-gabarit`). Ce code n'est **pas de
   confiance** : conteneur jetable de l'image du runner, **jamais `lab-runner`**, réseau interne, seule sortie
   `caddy:443`. **Compte jetable par `partialImport`, jamais par `POST /users`** : l'annuaire est `WRITABLE` avec
   `syncRegistrations`, un compte créé par l'API s'écrirait dans LDAP. Ses groupes ne sortent que par un mapper

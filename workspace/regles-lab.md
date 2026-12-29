@@ -63,7 +63,7 @@ développeur. Ces règles s'imposent à toute IA comme à tout humain. Les règl
   construis l'essai, puis lance l'outil MCP **`preview_e2e`** ou **`lab-essai parcours`**. Il est joué connecté,
   dans un vrai navigateur, avec un compte jetable ; en cas d'échec tu reçois le contenu de la page. Modifier un
   scénario ne demande pas de reconstruire l'essai ; modifier l'app, si. Corrige l'app, pas le scénario,
-  quand c'est l'app qui a tort.
+  quand c'est l'app qui a tort. Sans dossier `parcours/`, seul l'affichage de l'accueil est vérifié.
 - Un essai refusé l'est pour une raison affichée (contrôle de sûreté, build) : corrige-la, ne la
   contourne pas. L'essai ne publie aucun port et n'envoie aucun email.
 
