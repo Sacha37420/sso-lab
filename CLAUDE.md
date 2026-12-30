@@ -1592,6 +1592,16 @@ Contrat (I1–I6, v7.1) : `chantiers/modal-ia/CONTRAT.md` ; mode d'emploi : `oau
   `new-app.sh` depuis le contrat v7). `new-app.sh` pose tout
   cela (compte de service vide, `--pkce`, lignes `LAB_AI_*`), `create-app-client.sh` recopie le
   secret de `<app>-admin` si `LAB_AI_SERVICE_CLIENT_ID=` est déclaré.
+- **IA au choix : Modal, Mistral ou Albert** (2026-12-30, oauth-hub#21 ; robot-lab est la seule app qui
+  l'accepte). Une app dont tous les services sont de sorte `chat` ajoute `"alternatives": ["mistral",
+  "albert"]` à son `lab-ai.json` (hors empreinte, rien n'est reconstruit) ; chaque utilisateur choisit
+  par app dans « Mes IA » ; sans choix, Modal comme avant. **oauth-hub se déploie avant l'app** (une
+  version antérieure refuse le champ, 400). Mistral et Albert sont **relayés** : l'app reçoit l'adresse
+  du relais d'oauth-hub et un ticket signé de 300 s, à la même forme qu'avec Modal — `lab_ai.py` n'a pas
+  changé, **la clé du compte ne sort jamais d'oauth-hub**. Pas de suivi de dépense : la limite se règle
+  chez Mistral ; Albert est réservé aux agents publics. Le contenu envoyé part chez le fournisseur
+  choisi. Détail : `oauth-hub/README.md`, « IA au choix ». **Non éprouvé** : un appel avec une vraie clé
+  Mistral ou Albert (essais faits sur un fournisseur simulé).
 - **Dans un espace de travail** : lab-admin (« Modal dans mon espace », définition `lab-workspace`)
   obtient la clé avec le jeton de l'utilisateur — **quatre chemins exacts** d'oauth-hub
   (`tokenExactUrls()`), jamais un préfixe — puis **le navigateur** la remet à l'espace (`POST
@@ -2013,6 +2023,10 @@ pour le chemin réel, toujours passer par `registry_app_dir`.
 > navigateur qu'il pilote est isolé là, jamais dans l'image Django — même règle que `runner/`.
 > Il n'écrit jamais en base et ne voit jamais les clés API des utilisateurs (c'est Django qui
 > appelle les fournisseurs IA et lui renvoie l'action à exécuter).
+> Pendant un enregistrement, l'utilisateur peut demander des gestes à l'IA (2026-12-30, robot-lab#12,
+> `engine/record-pilot.js`) : ils passent par la capture ordinaire et deviennent des étapes **rejouées
+> sans IA**, dont `extract` (texte, lien, image, valeur). L'IA ne voit que la page affichée, ni un
+> nouvel onglet ni une `iframe`.
 
 ### Vitrine publique vs outils d'administration
 
