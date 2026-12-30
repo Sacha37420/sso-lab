@@ -340,7 +340,11 @@ tests) est inchangé et l'essai n'y écrit rien. Contrat et rapports : `chantier
   `caddy:443`. **Compte jetable par `partialImport`, jamais par `POST /users`** : l'annuaire est `WRITABLE` avec
   `syncRegistrations`, un compte créé par l'API s'écrirait dans LDAP. Ses groupes ne sortent que par un mapper
   posé sur le seul client `dev-<uid>` : son jeton ne vaut rien ailleurs. Verdict **indicatif**, jamais une
-  porte de déploiement.
+  porte de déploiement. **Les 15 apps ont leurs scénarios depuis le 2026-12-29** (71 tests ; `outils.ts` identique
+  partout, gabarit compris) : ils ont révélé six défauts invisibles des tests backend, dont tout lancement de robot
+  dans robot-lab — un écran et son API testés chacun de son côté ne prouvent pas qu'ils se parlent. Éprouver un
+  scénario : faire répondre « réussi » aux écritures sans rien enregistrer, il doit échouer. **L'essai de
+  `peripheriques` commande le vrai matériel** (il garde les clés de `lab-media`) : `garde.ts` y est obligatoire.
 - Un essai n'a pas le compte d'envoi d'email de l'app, ne publie aucun port, et n'existe pas sans
   domaine (HTTP local).
 - **Les adresses du lab de l'essai (Keycloak, émetteur des jetons, serveur) sont recalculées**

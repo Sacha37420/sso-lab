@@ -66,6 +66,11 @@ développeur. Ces règles s'imposent à toute IA comme à tout humain. Les règl
   dans un vrai navigateur, avec un compte jetable ; en cas d'échec tu reçois le contenu de la page. Modifier un
   scénario ne demande pas de reconstruire l'essai ; modifier l'app, si. Corrige l'app, pas le scénario,
   quand c'est l'app qui a tort. Sans dossier `parcours/`, seul l'affichage de l'accueil est vérifié.
+- **Un bon parcours suit le geste de l'utilisateur jusqu'à son résultat** : valeur exacte s'il y a un calcul,
+  donnée relue après `page.reload()`, et au moins un refus quand l'app en a un. « La page s'affiche » ne suffit pas.
+  La base de l'essai garde ses données d'un passage à l'autre : noms par `unique()`, jamais « la première ligne » ni
+  « la liste est vide ». `outils.ts` (`unique`, `surveiller`, `ouvrir`) est commun à toutes les apps : ne le modifie pas.
+  Aucun appel à un site extérieur, pas d'attente fixe (`waitForTimeout`), 45 s par test et 240 s en tout.
 - Un essai refusé l'est pour une raison affichée (contrôle de sûreté, build) : corrige-la, ne la
   contourne pas. L'essai ne publie aucun port et n'envoie aucun email.
 
