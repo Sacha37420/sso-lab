@@ -97,7 +97,7 @@ la session pousse encore avec le `gh` de l'hôte (portée `delete_repo`), faute 
   réel, compte `e2edev`). `?token=` en paramètre d'URL n'est plus accepté nulle part (2026-11-01,
   chantier « failles ») : Bearer seulement, les images passent par `fetch` + `URL.createObjectURL`.
   Sous-partages des apps rangés sous le partage de chaque app depuis le 2026-11-15 (voir
-  « Sont migrées » plus bas). **Dix apps consomment son API** (les six listées plus bas, plus `code-route`, `craft-lab`,
+  « Sont migrées » plus bas). **Onze apps consomment son API** (les six listées plus bas, plus `code-route`, `craft-lab`, `robot-lab`,
   `bilan-thermique` et son propre frontend) : aucune route existante ne doit changer. `bilan-thermique`
   (2026-11-15) y garde l'original des documents d'un bâtiment, dans l'espace personnel de qui les dépose
   (variante `carto-lab` : jeton de l'utilisateur transmis, `STORAGE_DOCUMENTS_ENABLED=True` dans son `.env`).
@@ -1166,8 +1166,10 @@ volume média privé ni de blob de fichier utilisateur en base.
 Toute **nouvelle** app qui a besoin de stocker des fichiers utilisateur doit appeler l'API
 `storage` directement plutôt que de se donner son propre volume média ou de mettre des blobs en base.
 
-> `robot-lab` n'est **pas** concernée : son volume `downloads` est non-`external` à dessein
-> (contenu transitoire, `engine` écrit / `backend` sert puis supprime).
+> `robot-lab` garde son volume `downloads` non-`external` à dessein : `engine` y écrit, le contenu est
+> transitoire. Depuis le 2026-12-31 (robot-lab#14), `backend` range chaque fichier rapporté ou écrit par un
+> robot dans l'espace `storage` **de la personne qui lance**, sous `robot-lab/<robot>/<date>/`, avec son jeton
+> (variante `carto-lab`) ; un compte que `storage` refuse (groupe non admis) n'a que le téléchargement direct.
 
 **Sont migrées : `conciergerie`, `carto-lab`, `restauration`, `traitement-de-fichiers-compils`,
 `arbre-genealogique` et `atelier-3d`.**
@@ -2027,6 +2029,9 @@ pour le chemin réel, toujours passer par `registry_app_dir`.
 > `engine/record-pilot.js`) : ils passent par la capture ordinaire et deviennent des étapes **rejouées
 > sans IA**, dont `extract` (texte, lien, image, valeur). L'IA ne voit que la page affichée, ni un
 > nouvel onglet ni une `iframe`.
+> Étapes de fichier (2026-12-31, robot-lab#14) : `write_file` (l'IA rédige, `POST /api/internal/write-file/`,
+> payé par qui lance) et `add_row` (CSV, sans IA), écrites en fin d'exécution, même après un échec ou un arrêt.
+> **Non éprouvé** : un fichier écrit par un vrai modèle.
 
 ### Vitrine publique vs outils d'administration
 
