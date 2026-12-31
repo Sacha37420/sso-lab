@@ -531,8 +531,8 @@ ENV_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 #     create-app-client.sh) et le secret de son client s'il est confidentiel :
 #     un essai n'écrit pas dans les fichiers réels de l'app ni n'administre le realm ;
 #     Le même secret est recopié sous LAB_AI_SERVICE_CLIENT_* dans les apps neuves ;
-#   • tout ce qui envoie un email (les sept clés de app-smtp.sh, son marqueur,
-#     et les autres EMAIL_*) ;
+#   • tout ancien réglage d'envoi d'email (EMAIL_*, DEFAULT_FROM_EMAIL, LAB_SMTP_PROFILE) ;
+#     un essai affiche ses emails dans son journal (LAB_MAIL_MODE=journal, plus bas) ;
 #   • ce qui changerait le projet ou le fichier Compose (COMPOSE_*, DOCKER_*).
 ENV_DROP_RE = re.compile(
     r"^(EMAIL_[A-Z0-9_]*|DEFAULT_FROM_EMAIL|LAB_SMTP_PROFILE|KEYCLOAK_ADMIN_CLIENT_ID|"
@@ -632,6 +632,8 @@ def cmd_env(service_env, out_file, info_file):
     # n'accepte que les jetons de SON client.
     if "KEYCLOAK_TRUSTED_CLIENTS" in values:
         forced["KEYCLOAK_TRUSTED_CLIENTS"] = name
+    # Un essai n'écrit à personne : api/lab_mail.py laisse la place au journal du conteneur.
+    forced["LAB_MAIL_MODE"] = "journal"
     # (essai-infra) Compte de service PROPRE à l'essai, sans aucun droit d'administration.
     if p.get("service_secret"):
         forced["KEYCLOAK_ADMIN_CLIENT_ID"] = f"{name}-admin"

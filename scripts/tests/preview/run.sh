@@ -200,6 +200,7 @@ check "KEYCLOAK_CLIENT_ID, DB_SCHEMA, SCRIPT_NAME, DOMAIN de l'essai" 'grep -qx 
 check "le schéma de l'app en service n'est nulle part dans le .env de l'essai" '! grep -qE "=mon_app\$" "$E"'
 check "SECRET_KEY propre à l'essai" 'grep -q "^SECRET_KEY=" "$E" && ! grep -q SENTINELLE_CLE_DJANGO "$E"'
 check "compte de service, email, marqueur SMTP, COMPOSE_* retirés" '! grep -qE "^(KEYCLOAK_ADMIN_CLIENT_ID|KEYCLOAK_ADMIN_CLIENT_SECRET|EMAIL_|DEFAULT_FROM_EMAIL|LAB_SMTP_PROFILE|COMPOSE_)" "$E"'
+check "les emails d'un essai vont au journal du conteneur" 'grep -qx "LAB_MAIL_MODE=journal" "$E"'
 check "groupes requis de l'app dans le .env de l'essai" 'grep -qx "KEYCLOAK_REQUIRED_GROUPS=developers,amis" "$E"'
 check "projet jamais déployé : adresses Keycloak recalculées, aucune valeur fictive du gabarit" 'grep -qx "KEYCLOAK_PUBLIC_URL=https://essai.test/auth" "$E" && grep -qx "KEYCLOAK_ISSUER_URI=https://essai.test/auth/realms/ssolab" "$E" && grep -qx "KEYCLOAK_REALM=ssolab" "$E" && ! grep -qE "CHANGE_ME|VOTRE_|192[.]168[.]1[.]X" "$E"'
 check "une clé libre du développeur est gardée" 'grep -q "^API_TIERCE_KEY=SENTINELLE_CLE_LIBRE" "$E"'

@@ -135,8 +135,8 @@ trap cleanup EXIT
 # Fichier d'environnement du conteneur de test : le .env de l'app, puis nos
 # surcharges (docker prend la DERNIÈRE occurrence d'une clé).
 # `docker run --env-file` ne connaît PAS les guillemets (contrairement à
-# docker compose) : une valeur écrite 'ainsi' ou "ainsi" par app-smtp.sh
-# arriverait avec ses guillemets. Les clés d'email sont donc écartées — le
+# docker compose) : une valeur écrite 'ainsi' ou "ainsi"
+# arriverait avec ses guillemets. Les anciennes clés d'email sont écartées — le
 # lanceur de tests de Django remplace de toute façon le backend d'email par une
 # boîte en mémoire, aucun test n'envoie de vrai message.
 grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$APP_DIR/.env" 2>/dev/null \

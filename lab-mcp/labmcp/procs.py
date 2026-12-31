@@ -32,8 +32,6 @@ ALLOWED_SCRIPTS = frozenset({
     "dev-db.sh",
     # v8 : où en est GitHub par rapport à ce qui tourne (lecture seule, sans verrou)
     "app-remote.sh",
-    # v9 : variables SMTP d'une app (profil sur stdin), application sans reconstruire
-    "app-smtp.sh", "app-restart.sh",
     # essai-dev : adresse d'essai d'un développeur (up/down lancés PAR lab-lock.sh, status sans verrou)
     "app-preview.sh",
     "app-preview-e2e.sh",

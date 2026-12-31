@@ -27,9 +27,6 @@ STATUS = {
     "pg_trust_enabled": 409,   # PostgreSQL accepte encore devuser sans mot de passe : pas de pgAdmin par dev
     "pgadmin_limit": 429,      # LAB_PG_MAX pgAdmin ouverts ; `open`, `max`
     "managed_key": 403,        # variable gérée par le lab : sa valeur ne se lit pas
-    "smtp_in_use": 409,        # profil SMTP rattaché à des projets ; `projects`
-    "smtp_error": 502,         # l'email d'essai n'est pas parti ; `detail` = réponse du serveur SMTP, sans secret
-    "rate_limited": 429,       # un essai d'envoi toutes les 30 s par dev ; `retry_after`
     "sql_error": 400,          # message de PostgreSQL ; `sqlstate`
     "sql_timeout": 400,
     "upstream": 502,           # oauth-hub, GitHub, lab-runner injoignable ou en refus ; `service`
@@ -63,4 +60,4 @@ class LabError(Exception):
     # Résultat d'audit : un refus n'est pas une panne.
     @property
     def refused(self) -> bool:
-        return self.code not in ("upstream", "unavailable", "failed", "smtp_error", "auto_unavailable")
+        return self.code not in ("upstream", "unavailable", "failed", "auto_unavailable")

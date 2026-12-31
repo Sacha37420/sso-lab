@@ -47,4 +47,7 @@ init; echo /ailleurs/oauth-hub > "$T/dir"; run; check "oauth-hub d'une autre rac
 for p in 'a#b' 'a"b' "a'b" 'a$b' 'a\b' ' ab' $'a\nSMTP_HOST=z'; do init "$p"; run; check "mot de passe que le .env ne garde pas (${p@Q}) : refusé" '[[ $rc == 1 ]] && eval "$intact"'; done
 init; echo 500 > "$T/code"; run; check "Keycloak en erreur : code 1" '[[ $rc == 1 ]] && grep -q "HTTP 500" "$T/out"'
 init; run --autre; check "argument inconnu : code 2" '[[ $rc == 2 ]] && eval "$intact"'
+echo "── client d'envoi des apps"
+G="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/_templates"
+check "lab_mail.py identique dans les deux gabarits, et au sha256 de son test" 'cmp -s "$G/django-angular/backend/api/lab_mail.py" "$G/django-only/api/lab_mail.py" && grep -q "$(sha256sum "$G/django-only/api/lab_mail.py" | cut -d" " -f1)" "$G/django-angular/backend/api/tests/test_lab_mail.py"'
 echo "$PASS ok, $FAIL échec(s)"; [[ $FAIL == 0 ]]

@@ -70,9 +70,13 @@ accepte, puis ferme le ticket en citant le commit.
   Ne les change pas ; tu n'as accès à aucune autre.
 - **Interface : identité « Foyer ».** Aucune couleur en dur (tokens CSS de `src/styles.scss`),
   navigation verticale, rupture à 900 px, polices embarquées, cibles tactiles de 44 px minimum.
-- **Pour envoyer un email : `send_mail(...)` de Django, rien d'autre.** Le compte SMTP se règle
-  dans lab-admin (carte « Email » du projet), jamais dans le dépôt ni dans `settings.py`. Sans
-  compte rattaché, les emails s'affichent dans le journal du conteneur.
+- **Pour envoyer un email : `send_mail(...)` ou `EmailMessage` de Django, rien d'autre.** L'envoi passe
+  par oauth-hub (`api/lab_mail.py`, à ne pas modifier). Dans une vue, `with lab_mail.au_nom_de(request):`
+  fait partir l'email avec le compte de la personne connectée ; sinon, c'est celui du propriétaire de
+  l'app, puis le compte du lab. Les comptes se règlent dans oauth-hub, « Mon email », où un
+  administrateur autorise l'app une fois. Un échec lève `lab_mail.LabMailError` (`as_dict()` : raison et
+  lien) : ne jamais noter « envoyé » sans l'avoir su. Sur l'adresse d'essai, les emails s'affichent dans
+  le journal du conteneur.
 - **Aucun secret dans le dépôt.** `.env` et `.keycloak-client-opts` sont ignorés par git et
   appartiennent au lab : ne les ajoute jamais (`git add -f` fait refuser le déploiement). Une clé
   d'API se règle par l'outil `env_set`, pas dans le code.
