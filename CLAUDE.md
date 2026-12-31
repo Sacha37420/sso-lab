@@ -240,6 +240,15 @@ la bascule » en fin de section). Contrat complet, interfaces et preuves : `chan
   `smtp_status`. Aucun profil par défaut : le SMTP du lab (Keycloak) n'est jamais proposé aux devs.
   Tant que le marqueur `LAB_SMTP_PROFILE` est dans le `.env` d'une app, ses sept clés `EMAIL_*`
   sont gérées. Un déploiement ne réapplique pas un profil modifié : c'est `PUT …/smtp` qui le fait.
+- **Le SMTP se règle dans oauth-hub, « Mon email »** (2026-12-31, décision du propriétaire) : un compte par
+  personne, un repli posé par `admins`. oauth-hub envoie lui-même pour une app autorisée
+  (`POST /api/mail/send`, compte de service de l'app ; ordre : personne connectée → propriétaire → repli) —
+  mode d'emploi : `oauth-hub/README.md`. En service pour `lab-admin` ; `restauration` et `pro-domicile` à
+  migrer, puis les profils SMTP du moteur ci-dessus seront retirés. **Ne jamais recopier un mot de passe SMTP
+  dans le `.env` d'une app** (deux copies ont divergé, plus aucun email ne partait). Seule copie admise :
+  `scripts/smtp-repli.sh` recopie le repli dans le realm Keycloak et `sso-lab/.env` (`SMTP_*`, lues par la
+  sauvegarde et les relectures de nuit), à chaque déploiement, chaque nuit, ou à la main pour un effet
+  immédiat ; `--check` dit s'il y a un écart.
 - **Changer la configuration d'une app sans la reconstruire** : `scripts/app-restart.sh <app>`
   (`up -d --no-build`, contrôle que l'image de chaque conteneur est la même avant et après, refus
   si l'étiquette d'image ne désigne plus ce qui tourne).
@@ -2081,6 +2090,7 @@ ci-dessous, lancé avec `bash sso-lab/…`).
 | `lab-lock.sh <commande>` | Exécute sous le verrou de déploiement (code 75 si occupé) |
 | `workspace-image.sh` | Construit l'image `lab-workspace` des espaces VS Code |
 | `storage-shares.sh [--check]` | Partages de groupe de `storage` attendus par les apps |
+| `smtp-repli.sh [--env-only\|--check]` | Recopie le compte d'envoi de repli d'oauth-hub dans Keycloak et `sso-lab/.env` |
 | `backup.sh [--check\|--list\|--local]` | Sauvegarde nocturne : bases, annuaire, storage, configuration hors dépôt ; copie locale et NAS |
 | `setup2.sh <app> --yes` | Déploiement complet d'une app (ou de tout le lab) |
 | `create-app-client.sh <app>` | Créer/mettre à jour le client Keycloak seul (`--native-redirect`, `--pkce`, `--no-env`) |

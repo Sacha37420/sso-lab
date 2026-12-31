@@ -31,7 +31,7 @@ section() { printf '\n── %s\n' "$1"; }
 
 # ── Racine jetable ────────────────────────────────────────────────────────────
 mkdir -p "$R/scripts" "$R/deploiement" "$WORKS/$U" "$STATE"
-cp "$REAL"/scripts/{app-preview.sh,lab-lock.sh,app-remove.sh,check-app-name.sh,create-app-client.sh,validate-app.sh} "$R/scripts/"
+cp "$REAL"/scripts/{app-preview.sh,lab-lock.sh,app-remove.sh,check-app-name.sh,create-app-client.sh,smtp-repli.sh,validate-app.sh} "$R/scripts/"
 cp -r "$REAL/scripts/lib" "$R/scripts/lib"
 cat > "$R/.env" <<EOF
 DOMAIN=essai.test

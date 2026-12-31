@@ -110,8 +110,8 @@ pour le détail) :
   scripts, mêmes mécanismes) mais avec son propre domaine, son propre realm Keycloak/LDAP,
   ses propres apps (non sous-modules, dépôt git local uniquement). Totalement isolé de `dev/` :
   aucune donnée ni secret partagé, hormis l'hôte Docker et `~/edge-router/`.
-- **Le serveur SMTP** (Gmail, via mot de passe d'application) utilisé par Keycloak pour
-  « mot de passe oublié » et la notification de rotation de mot de passe.
+- **Le serveur SMTP** (Gmail, via mot de passe d'application) : compte de repli d'oauth-hub, recopié
+  par `scripts/smtp-repli.sh` dans Keycloak (« mot de passe oublié ») et `sso-lab/.env`.
 - **Docker Engine + Docker Compose** eux-mêmes, et l'accès SSH/VS Code desktop à la machine.
 
 ### 1.2 Installation
@@ -176,7 +176,7 @@ démarrage de conteneur). En cas d'échec, corriger et relancer la même command
   son `client_id` / `client_secret` dans l'interface d'`oauth-hub` — pas à pas dans
   `oauth-hub/README.md`. Sans elle : ni création de projet, ni ticket, ni éditeur. Idem, si
   besoin, pour GitLab et Google.
-- **SMTP de Keycloak** (`sso-lab/.env` : `SMTP_FROM`, `SMTP_USER`, `SMTP_PASSWORD`).
+- **SMTP du lab** : compte de repli dans oauth-hub, « Mon email », puis `bash scripts/smtp-repli.sh`.
 - **Nom de domaine et DDNS**, redirection des ports 80/443 du routeur (voir 1.3 et 1.4).
 - **`~/edge-router/`** (voir 1.5) : le Caddy de `sso-lab` ne publie plus lui-même 80/443. Sur une
   machine neuve, `install.sh` le pose depuis le gabarit versionné `edge-router.example/`
@@ -820,7 +820,7 @@ bash scripts/rotate-ldap-user-passwords.sh --yes                        # LDAP s
 | Secret | Pourquoi pas automatisé |
 |---|---|
 | `BBOX_ADMIN_PASSWORD` | Scripter ce changement risquerait de verrouiller l'accès admin du routeur en cas d'échec, sans filet de rattrapage sans accès physique. |
-| `SMTP_PASSWORD` | Mot de passe d'application Gmail — nécessite une action interactive côté compte Google, non automatisable. |
+| `SMTP_PASSWORD` | Mot de passe d'application Gmail — nécessite une action interactive côté compte Google, non automatisable. Le changer dans oauth-hub (« Mon email », compte de repli), puis `bash scripts/smtp-repli.sh`. |
 
 ### 2.4 Règles UI — identité « Foyer »
 

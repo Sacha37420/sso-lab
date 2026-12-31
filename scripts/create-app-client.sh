@@ -494,6 +494,8 @@ fi
 #   Appliqués à chaque exécution, donc aussi sur un realm déjà existant : c'est
 #   ici — et non dans le payload de création ci-dessus, qui ne joue qu'une fois
 #   dans la vie du realm — qu'il faut toucher aux réglages de login.
+#   SMTP_* suit d'abord le compte de repli d'oauth-hub (sans repli lisible : inchangé).
+bash "$SCRIPT_DIR/scripts/smtp-repli.sh" --env-only || true
 SMTP_FROM_VAL=$(_env_val "$SSO_ENV_FILE" "SMTP_FROM" "")
 SMTP_PASS_CHECK=$(_env_val "$SSO_ENV_FILE" "SMTP_PASSWORD" "")
 REGISTRATION_VAL=$(_bool "$(_env_val "$SSO_ENV_FILE" "REGISTRATION_ALLOWED" "false")")
