@@ -29,7 +29,7 @@ développeur. Ces règles s'imposent à toute IA comme à tout humain. Les règl
 
 - Le serveur MCP **`lab`** est déjà déclaré. Outils disponibles pour ce projet : `whoami`,
   `status`, `logs`, `env_list` / `env_get` / `env_set` / `env_unset`, `deploy`, `run_tests`, `job_status`,
-  `sql` (ta base, schéma de ce projet), `smtp_status` (quel compte d'envoi d'email est rattaché),
+  `sql` (ta base, schéma de ce projet),
   `preview_deploy` / `preview_status` / `preview_e2e` / `preview_stop` (l'adresse d'essai, voir plus bas).
 - **Pousse, puis appelle `deploy`.** Seul un commit présent sur GitHub est déployable. Suis le
   job avec `job_status` jusqu'au bout et lis le résultat des tests.

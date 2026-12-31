@@ -272,7 +272,7 @@ class T1_Annonce(Base):
             self.assertIn(tool, tools)
         _, ws_tools = asyncio.run(client.mcp_call(BASE, ws_token("devtest", "zzapp"), None, {}))
         self.assertEqual(ws_tools, sorted(["whoami", "status", "logs", "env_list", "env_get", "env_set", "env_unset",
-                                           "deploy", "run_tests", "job_status", "sql", "smtp_status",
+                                           "deploy", "run_tests", "job_status", "sql",
                                            "preview_deploy", "preview_status", "preview_stop",
                                            "preview_e2e"]))
 

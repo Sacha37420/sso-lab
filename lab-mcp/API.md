@@ -84,7 +84,6 @@ l'orchestrateur du relais qui fait tout le reste. Rien ne change pour un appelan
 **Écarts avec la table d'I5** :
 - routes **en plus** : `GET /mcp/api/groups` (v6) ; `GET /mcp/api/me/database-password`,
   `POST` et `DELETE /mcp/api/me/pgadmin` (I9, v7 — §3.7, formes reprises telles quelles du contrat) ;
-  les six routes SMTP d'I10 (v9 — §3.8, formes reprises telles quelles du contrat) ;
   `GET /mcp/api/projects/<app>/env/<CLÉ>` et `POST /mcp/api/tests/run-all` (v11 — §3.4, §3.5) ;
 - aucune route de la table n'est absente ;
 - `GET /mcp/api/jobs/<id>` ne rend pas `{state, step, log}` seul : voir « Jobs » ;
@@ -127,7 +126,6 @@ contrôles, même objet rendu, même erreur. Correspondance :
 | `job` | `GET /jobs/<id>` | `job_status` |
 | `preview_deploy` / `preview_status` / `preview_stop` | `POST` / `GET` / `DELETE /projects/<app>/preview` | `preview_deploy` / `preview_status` / `preview_stop` |
 | `preview_e2e` | `POST /projects/<app>/preview/e2e` | `preview_e2e` |
-| `smtp_status` | — | `smtp_status` |
 | `delegations` / `delegation_put` / `delegation_delete` | `GET /delegations` · `PUT` / `DELETE /delegations/<app>/<uid>` | — (relais, §3.11) |
 | `relais` / `relais_stop` / `relais_resume` / `relais_observe` | `GET /relais` · `POST /relais/stop` · `POST /relais/resume` · `POST /relais/observe` | — (relais, §3.11) |
 | `relais_campaign` / `relais_campaign_stop` | `POST /relais/campaign` (`202`) · `POST /relais/campaign/stop` | — (relais-campagne, §3.11) |
@@ -138,8 +136,8 @@ Conventions de l'entrée web :
   (≤ 20 Mio pour `POST /projects`, qui peut porter une graine de 1 600 000 caractères échappés en JSON ;
   ≤ 1 Mio pour `PUT /auto/prompts/<nom>` ; ≤ 4 Mio pour `POST /relais/campaign`, qui peut porter une
   spécification ; ≤ 5 Mio pour `POST /hooks/github/<app>`) — au-delà : `400 invalid` (`labmcp/web.py`) ;
-- **tout succès est un `200`** avec un objet JSON (jamais de tableau nu), sauf `POST /me/smtp` qui
-  rend `201` (§3.8), `POST /auto/demandes` et `POST /relais/campaign` qui rendent `202` (§3.12, §3.11) ;
+- **tout succès est un `200`** avec un objet JSON (jamais de tableau nu), sauf
+  `POST /auto/demandes` et `POST /relais/campaign` qui rendent `202` (§3.12, §3.11) ;
 - `GET /mcp/healthz` → `{"ok": true}`, sans jeton (sonde de vie ; ne dit rien des scripts ni de
   Docker — `labmcp/web.py`, fonction `healthz`) ;
 - toute erreur a le format du §2 ; un chemin qui n'existe pas rend un `404` sans corps JSON ;
@@ -177,8 +175,6 @@ reformulé. Entrée MCP : le même objet, en JSON, dans le texte de l'erreur d'o
 | `pg_trust_enabled` | 409 | pgAdmin par dev refusé : PostgreSQL accepte encore le rôle d'administration sans mot de passe depuis les réseaux du lab | — |
 | `pgadmin_limit` | 429 | `LAB_PG_MAX` pgAdmin déjà ouverts | `open`, `max` |
 | `managed_key` | 403 | lecture de la valeur d'une variable gérée par le lab | — |
-| `smtp_in_use` | 409 | suppression d'un profil SMTP rattaché à des projets | `projects: [str]` |
-| `smtp_error` | 502 | l'email d'essai n'est pas parti ; `detail` = ce que le serveur SMTP a répondu, sans secret | — |
 | `rate_limited` | 429 | plus d'un email d'essai en 30 s | `retry_after` (secondes) |
 | `sql_error` | 400 | erreur rendue par PostgreSQL | `sqlstate` |
 | `sql_timeout` | 400 | délai de la console SQL dépassé | — |
@@ -211,9 +207,9 @@ une suspension** (§3.11). Sur un projet qui lui est délégué, un délégué p
 Keycloak (web ou MCP), **et seulement** : `project`, `logs`, `env_list`, `run_tests`, `job`, `commits`,
 `preview_deploy`, `preview_status`, `preview_stop`, `preview_e2e`, `workspace_open`, `workspace_close`,
 `open_ticket` (`scope: "app"`). Toute autre opération sur ce projet (`deploy`, `env_get`, `env_set`,
-`env_unset`, `sql`, `smtp_status`, `PUT …/smtp`, `PUT …/auto-deploy`…) rend `404 not_found` avec le
+`env_unset`, `sql`, `PUT …/auto-deploy`…) rend `404 not_found` avec le
 **même** `detail` qu'un projet inconnu ; un projet non délégué aussi. La délégation est relue à chaque
-appel. Ses propres affaires (`create_app`, `check_name`, profils SMTP) restent ouvertes au délégué
+appel. Ses propres affaires (`create_app`, `check_name`) restent ouvertes au délégué
 comme à tout dev — **sauf pour un uid de `LAB_RELAIS_UIDS`** : `POST /projects` / `create_app` →
 `403 forbidden` « Le relais ne crée pas de projet. » (contrôle par uid, quel que soit le client).
 `GET /jobs/<id>` : un délégué voit les jobs qu'il a lancés tant que le projet lui est délégué.
@@ -295,7 +291,7 @@ groupe absent de cette liste.
 ```json
 {"devs": [{"uid": "hassan", "is_superuser": false, "projects": 2, "workspace": {"open": false}}]}
 ```
-`?as=<uid>` vaut pour `GET /me`, `GET /projects` et `GET /me/smtp` (lecture, §3.8), et nulle part
+`?as=<uid>` vaut pour `GET /me` et `GET /projects` (lecture), et nulle part
 ailleurs : le superutilisateur atteint déjà directement tout `/projects/<app>…`.
 
 ### 3.2 Projets (G4, G5, G9)
@@ -380,8 +376,6 @@ et `GET /projects/<app>`. Même champ dans l'outil MCP `status` (et `list_apps`)
 "database": {"host": "postgres", "name": "dev_hassan", "user": "dev_hassan", "schema": "mon_app"},
             // null pour une app historique encore dans la base partagée : pas de console SQL (503 unavailable)
 "auto_deploy": {"enabled": false, "available": true},   // available : le webhook existe côté GitHub
-"smtp": {"profile": "8cafc7c2", "label": "Gmail perso", "stale": false},
-            // (v9) profil SMTP rattaché ; {"profile": null, "label": null, "stale": false} s'il n'y en a pas.
             // stale : quelque chose tourne, et avec une ancienne version du profil (§3.8)
 "mcp_url": "https://<DOMAIN>/mcp"
 ```
@@ -798,69 +792,11 @@ Erreurs : `409 pg_trust_enabled`, `429 pgadmin_limit` `{"open": 3, "max": 3}`, `
 minutes sans requête (un onglet pgAdmin ouvert interroge son serveur en continu : il compte comme
 actif). Rien n'est conservé d'une ouverture à l'autre (préférences comprises).
 
-### 3.8 Profils SMTP (I10, v9)
+### 3.8 Profils SMTP — supprimés (2026-12-31)
 
-Un dev définit ses comptes SMTP, en rattache un à un projet ; le lab pose alors dans l'app les
-variables standard de Django (`EMAIL_HOST`…), et le backend envoie par `send_mail(...)` sans rien
-régler. Le moteur n'envoie rien pour le compte d'une app.
-
-**Profil** — la forme rendue par toutes les routes ci-dessous :
-```json
-{"id": "8cafc7c2", "label": "Gmail perso", "host": "smtp.gmail.com", "port": 587,
- "security": "starttls", "username": "moi@exemple.fr", "from_email": "moi@exemple.fr",
- "has_password": true, "projects": ["mon-app"]}
-```
-`id` : 8 caractères hexadécimaux, généré. `security` : `"starttls"` | `"ssl"` | `"none"`. `projects` :
-projets du dev auxquels ce profil est rattaché. **Le mot de passe n'est rendu par aucune route**
-(`has_password` dit seulement s'il y en a un).
-
-Règles de validation (`400 invalid`, le message nomme le champ, jamais sa valeur) : `label` 1 à 60
-caractères ; `host` nom d'hôte ou IPv4 ; `port` entier 1 à 65535 ; `from_email` une adresse ;
-`username` (≤ 254) et `password` (≤ 1024) en **ASCII imprimable** ; `security: "none"` seulement sans
-identifiant ni mot de passe ; un mot de passe exige un `username` ; champ inconnu refusé ; 10 profils
-au plus par dev.
-
-Appelant non initialisé : `409 not_initialized` (statut habituel — I10 n'en fixe pas d'autre).
-
-#### `GET /me/smtp` ✅ — `?as=<uid>` (superutilisateur, lecture) → `{"profiles": [<profil>…]}`
-#### `POST /me/smtp` ✅ — `{label, host, port, security, username, password, from_email}` → **`201`** `<profil>`
-`username` et `password` facultatifs (vides par défaut). Seule route du moteur à rendre `201`.
-#### `PUT /me/smtp/<id>` ✅ — mêmes champs, tous facultatifs → `200` `<profil>` + `"stale_projects": ["mon-app"]`
-`password` absent = inchangé ; `"password": ""` l'efface. `stale_projects` : projets rattachés qui
-tournent encore avec l'ancienne version (même calcul que `smtp.stale` ci-dessous) ; `[]` sinon.
-#### `DELETE /me/smtp/<id>` ✅ → `{"deleted": true}` · `409 smtp_in_use` `{"projects": ["mon-app"]}` s'il est rattaché
-#### `POST /me/smtp/<id>/test` ✅ (serveur SMTP jetable) — sans corps → `{"sent": true, "to": "moi@exemple.fr"}`
-- Le message part **uniquement** vers l'adresse du compte de l'appelant (claim `email` de son jeton),
-  jamais ailleurs ; `400 invalid` si le compte n'en a pas.
-- `502 smtp_error` : `detail` dit l'étape et ce que le serveur a répondu (« authentification refusée
-  par le serveur : 535 … », « délai dépassé (connexion) », « certificat du serveur refusé : … »).
-- `429 rate_limited` `{"retry_after": 29}` : un essai toutes les 30 s par dev, réussi ou non.
-- `400 invalid` si l'hôte désigne une adresse interne (réseau privé, boucle locale) : l'essai ne part
-  que vers un serveur joignable par Internet.
-- Durée : 1 à 3 s en général, **20 s au plus**.
-`404 not_found` sur ces quatre routes pour un profil inconnu — ou celui d'un autre.
-
-#### `PUT /projects/<app>/smtp` ✅ — `{"profile": "<id>" | null, "apply": "now" | "next_deploy"}` → `{"app", "profile", "applied": bool}`
-- **Propriétaire du projet seulement** (`403 forbidden` pour le superutilisateur sur le projet d'un
-  autre), avec un profil **à lui** (`404 not_found` sinon). `profile: null` détache. `apply` : défaut
-  `"next_deploy"`.
-- Les variables sont écrites dans le projet dans tous les cas. `"apply": "now"` redémarre ensuite ses
-  conteneurs **sans reconstruire** (≈ 20 s) : `applied: true`. `applied: false` = elles entreront en
-  service au prochain déploiement — c'est aussi la réponse à `"now"` quand rien n'est en service.
-- `500 failed` quand `"now"` est demandé mais que le redémarrage est refusé : `detail` dit pourquoi et
-  ce qu'il faut faire. Cas attendu : un déploiement vient d'être refusé par ses tests — redéployer
-  d'abord. Les variables sont posées quand même.
-- `423 busy` si un déploiement est en cours.
-- Tant qu'un profil est rattaché, les sept variables SMTP du projet sont `managed` dans `GET …/env`.
-
-**`smtp.stale`** (dans `GET /projects/<app>`) : `true` quand quelque chose est en service **et** que
-le profil rattaché a été modifié depuis qu'il a été écrit dans le projet, ou qu'il y a été écrit sans
-être encore entré en service. Il repasse à `false` après `"apply": "now"`, ou après le premier
-déploiement réussi postérieur à l'écriture. Toujours `false` si rien ne tourne ou si aucun profil
-n'est rattaché. Modifier un profil ne met **pas** à jour les projets : refaire `PUT …/smtp`.
-
-Outil MCP : **`smtp_status(app)`** → `{"profile": "<id>" | null, "label": "…" | null}` — rien d'autre
-par MCP (un mot de passe SMTP ne se confie pas à une IA). Autorisé au jeton d'espace sur le projet ouvert.
+Les routes `/me/smtp…` et `/projects/<app>/smtp`, l'outil `smtp_status` et le champ `smtp` d'un projet
+n'existent plus. Chacun règle son compte d'envoi dans oauth-hub, « Mon email » (`/oauth-hub/email`), et
+oauth-hub envoie lui-même pour les apps : voir `oauth-hub/README.md`, « Envoi d'emails ».
 
 ### 3.9 Adresse d'essai (chantier « essai-dev », I2)
 
@@ -1503,7 +1439,7 @@ Autre échec (runner injoignable…) : `{"ok": false, "step": "cloisonnement", "
   connexion). L'initialisation ne se fait que par lab-admin.
 - **Jeton d'espace de travail** (`labws_…`, variable `LAB_MCP_TOKEN` dans l'espace) : vaut son dev,
   **limité au projet ouvert**, et aux outils `whoami`, `status`, `logs`, `env_list`, `env_set`,
-  `env_unset`, `deploy`, `run_tests`, `job_status`, (v8) **`sql`**, (v9) `smtp_status`, (v11) `env_get` et (essai-dev) `preview_deploy`, `preview_status`, `preview_stop`, `preview_e2e` — même exécution que pour le dev :
+  `env_unset`, `deploy`, `run_tests`, `job_status`, (v8) **`sql`**, (v11) `env_get` et (essai-dev) `preview_deploy`, `preview_status`, `preview_stop`, `preview_e2e` — même exécution que pour le dev :
   rôle `dev_<uid>` du propriétaire, schéma du projet. `tools/list` n'annonce à ce jeton **que ces seize
   outils** ; un autre outil appelé quand même : `forbidden` ; tout autre projet : `not_found`. Il
   meurt à la fermeture de l'espace et au redémarrage du moteur.

@@ -180,7 +180,7 @@ la bascule » en fin de section). Contrat complet, interfaces et preuves : `chan
 | **Interface** | `lab-admin` | « Mes projets » et page projet : tout se fait **sans IA**. N'a ni socket Docker ni script ; son frontend appelle le moteur |
 | **Espace de travail** | `workspace/` (image `lab-workspace`), conteneur `ws-<uid>` | Un VS Code par projet, à la demande : code-server (`:8080`), Claude Code, Mistral Vibe ; et un écran de conversation pour téléphone (`:8090`, `workspace/chat/`, servi sous `/ws/<uid>/_chat/`) qui relaie l'agent ACP de Vibe (`vibe-acp`) ; Claude se parle dans VS Code (extension officielle `Anthropic.claude-code`, intégrée à l'image, disposition « conversation » `?workspace=/tmp/lab-ws/conversation.code-workspace`). Pas de Docker, pas de `sudo`, ni `dev-net` ni `sso-net` |
 | **pgAdmin par dev** | conteneur `pg-<uid>`, relais `lab-pg-relay` (`lab-mcp/pg-relay/`) | Un pgAdmin à la demande vers la **seule** base du dev, sans mot de passe enregistré, sur un réseau interne qui ne joint que le relais PostgreSQL |
-| **Comptes d'envoi d'email** | `lab-mcp/labmcp/smtp.py`, `scripts/app-smtp.sh`, `scripts/app-restart.sh` | Un dev définit ses comptes SMTP ; le lab pose les variables `EMAIL_*` de Django dans l'app. **Pas de service d'envoi** : l'app parle à son fournisseur |
+| **Emails** | `oauth-hub` (« Mon email »), `backend/api/lab_mail.py` des apps | Un compte d'envoi par personne, un repli du lab ; oauth-hub envoie pour les apps. Le moteur n'y a plus de part depuis le 2026-12-31 |
 | **Scripts** | `scripts/app-*.sh` (dont `app-preview.sh`), `validate-app.sh`, `check-app-name.sh`, `dev-db.sh`, `lab-lock.sh`, `lib/registry.sh` | Les seules commandes que le moteur exécute |
 
 ### Règles à ne pas rouvrir
@@ -233,18 +233,16 @@ la bascule » en fin de section). Contrat complet, interfaces et preuves : `chan
   n'est plus dans `admins` depuis le 2026-11-01 (il y entrait, et le runner reçoit son mot de passe) :
   ne pas l'y remettre. Après un changement de groupe dans l'annuaire, le mapper LDAP de Keycloak
   (`LDAP_ONLY`) garde l'ancien état en cache : `POST /admin/realms/ssolab/clear-user-cache`.
-- **Comptes d'envoi d'email (SMTP)** : mot de passe en écriture seule (jamais rendu, jamais
-  journalisé) ; identifiant et mot de passe en ASCII seulement (`smtplib` échoue sur un accent) ;
-  l'email d'essai ne part que vers l'adresse du compte de l'appelant et que vers Internet (jamais
-  une adresse interne : le moteur servirait de sonde de `sso-net`/`dev-net`) ; rien par MCP sauf
-  `smtp_status`. Aucun profil par défaut : le SMTP du lab (Keycloak) n'est jamais proposé aux devs.
-  Tant que le marqueur `LAB_SMTP_PROFILE` est dans le `.env` d'une app, ses sept clés `EMAIL_*`
-  sont gérées. Un déploiement ne réapplique pas un profil modifié : c'est `PUT …/smtp` qui le fait.
 - **Le SMTP se règle dans oauth-hub, « Mon email »** (2026-12-31, décision du propriétaire) : un compte par
   personne, un repli posé par `admins`. oauth-hub envoie lui-même pour une app autorisée
   (`POST /api/mail/send`, compte de service de l'app ; ordre : personne connectée → propriétaire → repli) —
-  mode d'emploi : `oauth-hub/README.md`. En service pour `lab-admin` ; `restauration` et `pro-domicile` à
-  migrer, puis les profils SMTP du moteur ci-dessus seront retirés. **Ne jamais recopier un mot de passe SMTP
+  mode d'emploi : `oauth-hub/README.md`. Une app écrit du Django ordinaire (`send_mail`) : le backend
+  d'email `api/lab_mail.py`, **identique partout** (sha256 vérifié par `test_lab_mail.py`), remet le message à
+  oauth-hub ; `with lab_mail.au_nom_de(request):` fait partir l'email avec le compte de la personne connectée.
+  Une app neuve doit être autorisée une fois par un admin dans « Mon email », sinon l'envoi est refusé avec un
+  message clair. Sur une adresse d'essai (`LAB_MAIL_MODE=journal`, posé par `preview.py`), les emails vont au
+  journal du conteneur. Les profils SMTP du moteur (`/me/smtp`, `app-smtp.sh`, `smtp_status`) sont supprimés :
+  ne pas les réintroduire. Ne jamais marquer « envoyé » avant d'avoir su que l'envoi a réussi. **Ne jamais recopier un mot de passe SMTP
   dans le `.env` d'une app** (deux copies ont divergé, plus aucun email ne partait). Seule copie admise :
   `scripts/smtp-repli.sh` recopie le repli dans le realm Keycloak et `sso-lab/.env` (`SMTP_*`, lues par la
   sauvegarde et les relectures de nuit), à chaque déploiement, chaque nuit, ou à la main pour un effet
@@ -2083,7 +2081,7 @@ ci-dessous, lancé avec `bash sso-lab/…`).
 | `lab-doctor.sh` | Bilan de santé en lecture seule (installation, pg_hba, partages, sauvegarde, jokers et PKCE Keycloak, scope nonce, ports, conteneurs oubliés, cloisonnement, disque) ; code 1 si un problème |
 | `backup-cron.sh [--check]` | Planifie `backup.sh` à 3 h dans la crontab (ne change jamais une ligne existante) et vérifie les prérequis NAS ; appelé par `install.sh` |
 | `new-app.sh [--owner <uid>]` | Scaffold d'une nouvelle app dans `deploiement/` (appelé par le moteur) |
-| `app-register.sh`, `app-sync.sh`, `app-remote.sh`, `app-status.sh`, `app-logs.sh`, `app-env.sh`, `app-test.sh`, `app-smtp.sh`, `app-restart.sh`, `app-remove.sh`, `app-relocate.sh` | Les commandes d'exploitation d'une app — les seules que le moteur exécute. Chacune documente son usage en tête de fichier |
+| `app-register.sh`, `app-sync.sh`, `app-remote.sh`, `app-status.sh`, `app-logs.sh`, `app-env.sh`, `app-test.sh`, `app-restart.sh`, `app-remove.sh`, `app-relocate.sh` | Les commandes d'exploitation d'une app — les seules que le moteur exécute. Chacune documente son usage en tête de fichier |
 | `validate-app.sh`, `check-app-name.sh` | Contrôle de sûreté d'un dépôt avant déploiement ; règles de nommage |
 | `app-preview.sh up\|down\|status <uid> [app]` | Adresse d'essai d'un développeur (`/dev-<uid>`) : dossier de travail non commité, sans tests |
 | `dev-db.sh ensure\|ensure-lab\|ensure-all\|status\|hba-status\|rotate\|lockdown-*` | Rôles et bases par propriétaire |

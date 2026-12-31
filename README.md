@@ -1152,7 +1152,7 @@ Tous lancés avec `bash scripts/<nom>` depuis la racine `dev/` (résolvent eux-m
 | `backup.sh [--check\|--list\|--local]` | Sauvegarde nocturne : bases, annuaire, volumes, configuration hors dépôt ; copie locale et NAS |
 | `backup-cron.sh [--check]` | Planifie `backup.sh` dans la crontab (rejouable) et vérifie les prérequis de la copie NAS |
 | `new-app.sh [--owner <uid>]` | Scaffold d'une nouvelle app dans `deploiement/` (appelé par le moteur) |
-| `app-register.sh`, `app-sync.sh`, `app-remote.sh`, `app-status.sh`, `app-logs.sh`, `app-env.sh`, `app-test.sh`, `app-smtp.sh`, `app-restart.sh`, `app-remove.sh`, `app-relocate.sh` | Commandes d'exploitation d'une app, celles que le moteur exécute ; usage en tête de chaque fichier |
+| `app-register.sh`, `app-sync.sh`, `app-remote.sh`, `app-status.sh`, `app-logs.sh`, `app-env.sh`, `app-test.sh`, `app-restart.sh`, `app-remove.sh`, `app-relocate.sh` | Commandes d'exploitation d'une app, celles que le moteur exécute ; usage en tête de chaque fichier |
 | `app-preview.sh up\|down\|status <uid> [app]` | Adresse d'essai d'un développeur (`/dev-<uid>`) |
 | `validate-app.sh <app>`, `check-app-name.sh <nom>` | Contrôle de sûreté d'un dépôt avant déploiement ; règles de nommage |
 | `dev-db.sh ensure\|ensure-lab\|ensure-keycloak\|status\|hba-status\|…` | Rôles et bases par propriétaire, base du cadriciel, base de Keycloak |

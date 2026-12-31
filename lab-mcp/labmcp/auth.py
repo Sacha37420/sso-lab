@@ -60,7 +60,7 @@ class Caller:
     initialized: bool = False     # ∈ .devs
     scope_app: str | None = None  # jeton d'espace : seul projet sur lequel il agit
     delegated: bool = False       # jeton d'espace d'un DÉLÉGUÉ (relais, I3) : liste d'opérations réduite
-    email: str = ""               # claim `email` : seule adresse vers laquelle part un email d'essai SMTP
+    email: str = ""               # claim `email`
     # Jeton Keycloak de l'appelant : ne sert qu'à demander SON jeton GitHub à
     # oauth-hub. Vide pour un jeton d'espace. Jamais dans repr() ni dans un journal.
     token: str = field(default="", repr=False, compare=False)

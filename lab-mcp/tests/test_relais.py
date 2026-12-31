@@ -499,7 +499,6 @@ class T3_Delegue(Base):
                                    ("PUT", "/projects/zzdel/env/DEBUG", {"value": "x"}),
                                    ("DELETE", "/projects/zzdel/env/DEBUG", None),
                                    ("POST", "/projects/zzdel/sql", {"query": "select 1"}),
-                                   ("PUT", "/projects/zzdel/smtp", {"profile": None}),
                                    ("PUT", "/projects/zzdel/auto-deploy", {"enabled": True})):
             with self.subTest(f"{method} {path}"):
                 self.assertEqual(web(method, path, token=t, body=body), (404, expected))
@@ -509,7 +508,7 @@ class T3_Delegue(Base):
         for tool, args in (("deploy", {"app": "zzdel"}), ("env_get", {"app": "zzdel", "key": "DEBUG"}),
                            ("env_set", {"app": "zzdel", "key": "DEBUG", "value": "x"}),
                            ("env_unset", {"app": "zzdel", "key": "DEBUG"}),
-                           ("sql", {"app": "zzdel", "query": "select 1"}), ("smtp_status", {"app": "zzdel"})):
+                           ("sql", {"app": "zzdel", "query": "select 1"})):
             with self.subTest(tool):
                 self.assertEqual(mcp(tool, args, token=tok("relais", "lab-relais")), (-1, expected))
         self.assertFalse([c for c in trace() if c[0] in ("app-env.sh",) and c[1] != "list"], "rien n'a été écrit")
@@ -621,7 +620,7 @@ class T4_Espace(Base):
         for tool, args in (("deploy", {"app": "zzdel"}), ("env_get", {"app": "zzdel", "key": "DEBUG"}),
                            ("env_set", {"app": "zzdel", "key": "A", "value": "b"}),
                            ("env_unset", {"app": "zzdel", "key": "A"}), ("sql", {"app": "zzdel", "query": "select 1"}),
-                           ("smtp_status", {"app": "zzdel"}), ("list_apps", {}),
+                           ("list_apps", {}),
                            ("open_ticket", {"title": "t", "body": "b", "app": "zzdel"})):
             with self.subTest(tool):
                 self.assertEqual(mcp(tool, args, token=token), (-1, forbidden))

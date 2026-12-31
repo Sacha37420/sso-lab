@@ -435,18 +435,8 @@ _render_env_content() {
     echo "# ── Reverse proxy (Caddy) ────────────────────────────────────────"
     echo "SCRIPT_NAME=${script_name}"
     echo ""
-    # Email (contrat v9, I10) : déclarées VIDES. Le compte SMTP se rattache dans
-    # lab-admin, qui les remplit par scripts/app-smtp.sh ; vides, Django affiche
-    # les emails dans le journal du conteneur.
-    echo "# ── Email (SMTP) ─────────────────────────────────────────────────"
-    echo "EMAIL_HOST="
-    echo "EMAIL_PORT="
-    echo "EMAIL_HOST_USER="
-    echo "EMAIL_HOST_PASSWORD="
-    echo "EMAIL_USE_TLS="
-    echo "EMAIL_USE_SSL="
-    echo "DEFAULT_FROM_EMAIL="
-    echo ""
+    # Emails : aucune variable. L'app envoie par oauth-hub (api/lab_mail.py) avec le compte de
+    # service déclaré ci-dessous ; chacun règle son compte d'envoi dans oauth-hub, « Mon email ».
     # IA (chantier modal-ia, I3) : la clé de chaque utilisateur vient d'oauth-hub (son propre
     # compte Modal). Le secret du compte de service <app>-admin est recopié ici par
     # create-app-client.sh, qui ne remplit ces deux clés que si elles sont déclarées.
