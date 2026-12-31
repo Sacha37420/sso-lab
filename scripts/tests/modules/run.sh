@@ -279,7 +279,7 @@ is "--check n'a rien mémorisé de plus"             "$($LM selection --json | j
 echo "════ catalogue réel du lab (modules/*.json)"
 real="$(LAB_MODULES_PS=/dev/null python3 -B "$DEV/scripts/lib/modules.py" "$DEV" list)"
 is "toutes les descriptions du catalogue sont valides" "$(jq -r '[.modules[] | select(.valid | not) | .name] | join(",")' <<< "$real")" ""
-is "13 apps de deploiement/ + app-builder et lab-media : facultatives" "$(jq -r '[.modules[] | select((.required|not) and .category != "socle")] | length' <<< "$real")" "15"
+is "15 apps de deploiement/ + app-builder et lab-media : facultatives" "$(jq -r '[.modules[] | select((.required|not) and .category != "socle")] | length' <<< "$real")" "17"
 is "aucun cycle ni dépendance inconnue dans le catalogue" \
    "$(LAB_MODULES_PS=/dev/null python3 -B "$DEV/scripts/lib/modules.py" "$DEV" plan "$(jq -r '[.modules[] | select(.category != "socle") | .name] | join(",")' <<< "$real")" | jq -r '[.blocked[] | select(.cause != "domain") | .module] | join(",")')" ""
 
