@@ -147,7 +147,7 @@ la bascule » en fin de section). Contrat complet, interfaces et preuves : `chan
 
 **Ce que voit un utilisateur — `lab-admin`** (seule interface du lab multi-dev) :
 - **Accueil** : présente le lab, joue l'initialisation à la première connexion, parcours en étapes.
-- **Services** (a absorbé « Outils ») : Keycloak, « Ma base et pgAdmin », Email (comptes d'envoi),
+- **Services** (a absorbé « Outils ») : Keycloak, « Ma base et pgAdmin », Email (lien vers oauth-hub, « Mon email »),
   Storage, OAuth Hub, MCP ; cartes d'administration pour `admins` seulement.
 - **Projets** (a absorbé « Conception ») : sections « Projets de déploiement » (`deploiement/`) et
   « Outils de dev » (cadriciel), d'après le champ `kind` du moteur ; état, version en service,
