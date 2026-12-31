@@ -27,7 +27,8 @@
     "manager",
     "cuisinier",
     "serveur",
-    "proprietaires"
+    "proprietaires",
+    "pro-domicile"
   ],
   "install": null
 }

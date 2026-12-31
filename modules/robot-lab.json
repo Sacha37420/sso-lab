@@ -16,7 +16,15 @@
   },
   "settings": [],
   "groups": [
-    "developers"
+    "developers",
+    "admins",
+    "famille",
+    "amis",
+    "manager",
+    "cuisinier",
+    "serveur",
+    "proprietaires",
+    "pro-domicile"
   ],
   "install": null
 }
