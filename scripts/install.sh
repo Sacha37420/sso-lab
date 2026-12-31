@@ -855,7 +855,7 @@ if running dev-postgres && running oauth-hub-backend; then
     done
   fi
 fi
-[[ -n "$(envget sso-lab/.env SMTP_FROM)" ]] || gap "SMTP de Keycloak non configuré (sso-lab/.env : SMTP_FROM, SMTP_USER, SMTP_PASSWORD) : pas de « mot de passe oublié », pas d'email de mot de passe aux comptes"
+[[ -n "$(envget sso-lab/.env SMTP_FROM)" ]] || gap "SMTP du lab non configuré (oauth-hub, « Mon email », compte de repli, puis bash scripts/smtp-repli.sh) : pas de « mot de passe oublié », pas d'email de mot de passe aux comptes"
 
 echo ""
 if $CHECK; then
@@ -877,8 +877,8 @@ Gestes qui restent humains, dans tous les cas :
     SON compte GitHub dans oauth-hub (https://<DOMAIN>/oauth-hub/), consentement dans le navigateur.
   • Tâches de nuit (automatisation/README.md) : claude setup-token, jeton GitHub à portée fine,
     puis bash automatisation/bin/auto.sh verifier && bash automatisation/bin/auto.sh planifier.
-  • SMTP de Keycloak : mot de passe d'application dans sso-lab/.env, puis
-    bash scripts/create-app-client.sh <une app>  (réapplique les réglages du realm).
+  • SMTP du lab : compte de repli dans oauth-hub, « Mon email », puis bash scripts/smtp-repli.sh
+    (le recopie dans Keycloak et sso-lab/.env ; rejoué à chaque déploiement et chaque nuit).
   • Nom de domaine + DDNS chez le fournisseur ; ports 80 et 443 du routeur vers cette machine.
   • Mots de passe des comptes : sso-lab/.env (clés <UID>_PASSWORD), à transmettre à chacun.
   • Sauvegardes : planifiées à 3 h par l'installation (scripts/backup-cron.sh). Pour la copie

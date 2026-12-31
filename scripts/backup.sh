@@ -141,6 +141,9 @@ RUN="$DEST/$STAMP"
 mkdir -p "$RUN" || { echo "impossible de créer $RUN" >&2; exit 1; }
 exec > >(tee "$RUN/RAPPORT.txt") 2>&1
 log "Sauvegarde du lab → $RUN"
+# D'abord le compte d'envoi du lab : un repli changé dans oauth-hub prend effet au plus tard cette nuit,
+# et l'alerte ci-dessous part avec lui. Un échec se lit ici, il ne rend pas la sauvegarde défectueuse.
+LAB_LOCK_TIMEOUT=60 bash "$SCRIPT_DIR/lab-lock.sh" bash "$SCRIPT_DIR/smtp-repli.sh" || true
 
 # Point unique où brancher le chiffrement (voir l'en-tête) : aujourd'hui, ne fait rien.
 seal() { :; }
