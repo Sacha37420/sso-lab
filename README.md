@@ -1065,9 +1065,11 @@ API `https://DOMAIN/<app>-api/`.
 
 ### Vitrine publique vs outils d'administration
 
-`.app-descriptions` (racine) pilote **uniquement** la page 404 publique, servie **sans
-authentification** — y ajouter une app publie son nom et sa description à tout visiteur.
-Régénérer après modification : `bash scripts/complete_404.sh`.
+Toute app déployée apparaît d'elle-même sur la page 404 publique, servie **sans authentification**,
+sauf un projet privé (`update = none` dans `.gitmodules`) ou masqué par une ligne `!<app>` de
+`.app-descriptions` (racine). Une ligne `app|Nom|Description` y fixe le texte affiché. La page est
+régénérée à chaque déploiement et chaque nuit ; tout de suite : `bash scripts/complete_404.sh`.
+Son design est dans `sso-lab/fallback/404.template.html`.
 
 Les **outils d'administration** (page « Projets » de `lab-admin`, tests de cloisonnement joués
 par le moteur, `add-user.sh`) affichent en revanche **toutes** les apps réellement déployées — toute entrée de
@@ -1171,7 +1173,7 @@ Tous lancés avec `bash scripts/<nom>` depuis la racine `dev/` (résolvent eux-m
 | `open-freebox-ports.sh` | Redirections de ports (HTTP/HTTPS) sur une Freebox : `authorize`, `status`, `apply` |
 | `open-bbox-ports2.sh` | Ouvrir les ports adaptés (HTTP/HTTPS) sur une Bbox |
 | `get-ports-list.sh` | Régénérer `ports.env` depuis `.ports` |
-| `complete_404.sh` | Régénérer `sso-lab/fallback/html/404.html` depuis `.app-descriptions` |
+| `complete_404.sh [--dry-run\|--check]` | Régénérer la page 404 publique (apps déployées, gabarit `sso-lab/fallback/404.template.html`) |
 | `init-secrets.sh` | Générer des mots de passe forts |
 | `add-user.sh` | Créer un utilisateur LDAP + l'assigner à des groupes |
 | `dev-enroll.sh`, `work-clone.sh` | Inscription d'un développeur, clone de travail d'un projet (appelés par le moteur) |

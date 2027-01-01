@@ -1,18 +1,19 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # .app-descriptions — apps listées sur la page 404 du lab
 #
-# Lu par complete_404.sh, qui régénère le tableau de sso-lab/fallback/404.html.
+# Lu par scripts/complete_404.sh, qui régénère la page (rejoué à chaque déploiement, à chaque
+# retrait et chaque nuit ; à la main pour un effet immédiat).
 #
-# Format :  dossier | Nom affiché | Description | [lien]
+# Une app DÉPLOYÉE apparaît d'elle-même, avec le nom et la description de son module. Une ligne
+# ici n'est utile que pour :
 #
-#   dossier      dossier de l'app dans dev/ (doit exister)
-#   lien         optionnel : par défaut le préfixe front est déduit du label
-#                caddy.handle_path du docker-compose.yml de l'app. À renseigner
-#                seulement si l'app expose plusieurs routes (ex: sso-lab).
+#   dossier | Nom affiché | Description | [lien]     choisir le texte (ou publier un projet privé)
+#   !dossier                                         ne jamais montrer l'app
 #
-# Seules les apps listées ici apparaissent sur la page. Les lignes commentées
-# sont ignorées : c'est ainsi qu'on garde les bacs à sable et l'infra hors de la
-# page, qui est servie SANS authentification.
+#   lien         optionnel : par défaut le chemin du front est lu dans le label
+#                caddy.handle_path du docker-compose.yml de l'app.
+#
+# La page est servie SANS authentification : un projet privé n'y entre jamais de lui-même.
 #
 # Ce fichier ne pilote QUE cette vitrine publique. lab-admin (page « Apps du
 # lab », catalogue des tests E2E) et add-user.sh affichent, eux, toutes les apps
@@ -35,6 +36,15 @@ robot-lab|Robot Lab|Robots de navigation web : enregistrement d'un parcours, ass
 code-route|Code de la route|Apprentissage du code de la route : fiches de révision, quiz thématiques, bilan personnalisé et génération IA de nouvelles questions.
 craft-lab|Craft Lab|Jeu de construction/survie 2D façon Minecraft/Terraria, jouable en multijoueur : catalogue d'objets/monstres/cartes, génération procédurale de terrain, combat et artisanat.
 bilan-thermique|Bilan Thermique|Simulation thermique 1D d'une paroi multicouche par éléments finis : conduction, capacité thermique et apports solaires directs/diffus.
+pro-domicile|Pro Domicile|Gestion de l'activité des professionnels indépendants à domicile : rendez-vous, paiements, stock, trajets, TVA et rentabilité.
+oauth-hub|OAuth Hub|Comptes externes et clés d'IA de chaque utilisateur, mis à disposition des applications du lab qu'il choisit.
+
+# ── Jamais sur la page publique
+# Caméras et micro de l'hôte : hors vitrine depuis l'origine.
+!peripheriques
+# Projets privés (déjà exclus d'office ; écrit ici pour le dire).
+!anniversaire
+!test-video
 
 # ── Bacs à sable et infra (décommenter pour les afficher publiquement)
 # sso-lab|Keycloak|Console d'administration de l'IdP du lab.|/auth/
