@@ -221,6 +221,9 @@ else
 fi
 
 # ── 9 ────────────────────────────────────────────────────────────────────────
+section "8 bis. Page 404 (vitrine publique)"
+if out="$(bash "$SCRIPT_DIR/complete_404.sh" --check 2>&1)"; then ok "à jour"; else warn "$(tail -1 <<< "$out")"; fi
+
 section "9. Disque et Docker"
 _pct="$(df --output=pcent "$ROOT" | tail -1 | tr -dc '0-9')"
 (( _pct > 85 )) && bad "disque plein à ${_pct} %" || ok "disque : ${_pct} % utilisés"

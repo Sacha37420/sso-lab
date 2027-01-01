@@ -8,6 +8,9 @@
 # Généré automatiquement par get-ports-list.sh
 ports.env
 
+# Page 404 servie — générée par scripts/complete_404.sh depuis sso-lab/fallback/404.template.html
+sso-lab/fallback/html/404.html
+
 # Registre des ports — géré localement par new-app.sh
 .ports
 

@@ -1744,7 +1744,7 @@ assistant sur **son** compte Modal (définition `lab-ai.json`, comme toute app �
   labels `caddy` modifie le Caddy en service. Toute pile jetable doit renommer ce label.
 - **Du code non commité dans le dossier d'une app en service est un déploiement en attente** :
   le sortir sur une branche poussée et revenir à la version en service.
-- Hors vitrine : `peripheriques` n'est pas dans `.app-descriptions`.
+- Hors vitrine : ligne `!peripheriques` dans `.app-descriptions`.
 - **Coupure globale** (2026-11-05, chantier `chantiers/webcams-modeles/`) : bouton de la page
   Droits (`/api/admin/cutoff/`, admins des droits). Active ⇒ le hook refuse toute lecture par jeton
   Keycloak, les sessions en cours sont expulsées (d'après la liste de lab-media, pas seulement
@@ -2042,13 +2042,17 @@ pour le chemin réel, toujours passer par `registry_app_dir`.
 
 ### Vitrine publique vs outils d'administration
 
-`.app-descriptions` (racine) pilote **uniquement** la page 404 publique, servie **sans
-authentification** : y ajouter une app publie son nom et sa description à tout visiteur. Les lignes
-commentées gardent les bacs à sable et l'infra hors de cette page. Après toute modification :
-
-```bash
-bash scripts/complete_404.sh     # régénère sso-lab/fallback/html/404.html
-```
+La page 404 publique, servie **sans authentification**, est **générée** (2027-01-01) :
+`scripts/complete_404.sh` remplit `sso-lab/fallback/404.template.html` (le design, à éditer) et écrit
+`sso-lab/fallback/html/404.html` (hors git), après chaque déploiement, chaque retrait et chaque nuit.
+- **Toute app déployée y entre d'elle-même**, avec le nom et la description de son module. Avant, seule
+  une ligne de `.app-descriptions` la publiait, et l'oubli ne se voyait pas : cinq apps manquaient.
+- **Jamais d'office** : un projet privé (`update = none` dans `.gitmodules`), ni une app masquée par une
+  ligne `!<app>` de `.app-descriptions` (`peripheriques`). Une ligne `app|Nom|Description` fixe le texte
+  et publie même un projet privé. Repasser un dépôt en privé demande donc d'y poser `update = none`.
+- `showcased` du moteur ne lit que les lignes explicites : une app entrée d'office garde l'étiquette
+  « hors vitrine » dans lab-admin tant qu'elle n'a pas sa ligne.
+- Essais : `bash scripts/tests/page-404/run.sh` ; `complete_404.sh --check` (joué par `lab-doctor.sh`).
 
 Les **outils d'administration** (page « Projets » de lab-admin pour le superutilisateur, tests E2E,
 `add-user.sh`) affichent en revanche **toutes** les apps réellement déployées — une entrée de
