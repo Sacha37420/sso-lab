@@ -194,6 +194,11 @@ if $GATED; then
     done
     docker image prune -f > /dev/null 2>&1 || true
   }
+  # Les droits du dossier passent tels quels dans l'image (COPY). new-app.sh ferme tout le projet
+  # (go-rwx) : nginx y répondait 403 sur les polices, les icônes et silent-check-sso.html de quatre
+  # apps. find ne suit aucun lien : un dépôt ne peut pas faire ouvrir un fichier hors de son frontend.
+  find "$APP_DIR_UNIT/frontend" -name node_modules -prune -o \( -type f -o -type d \) -exec chmod a+rX {} + 2> /dev/null \
+    || [[ ! -d "$APP_DIR_UNIT/frontend" ]] || echo -e "\033[1;33m⚠ $APP_NAME — droits de lecture du frontend non posés partout.\033[0m"
   echo -e "\033[0;36m══ $APP_NAME — build (la version en service n'est pas touchée)\033[0m"
   if ! _dc build 2>&1 | sed 's/^/  /'; then
     _images_restaurer
