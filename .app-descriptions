@@ -39,12 +39,11 @@ bilan-thermique|Bilan Thermique|Simulation thermique 1D d'une paroi multicouche 
 pro-domicile|Pro Domicile|Gestion de l'activité des professionnels indépendants à domicile : rendez-vous, paiements, stock, trajets, TVA et rentabilité.
 oauth-hub|OAuth Hub|Comptes externes et clés d'IA de chaque utilisateur, mis à disposition des applications du lab qu'il choisit.
 
-# ── Jamais sur la page publique
-# Caméras et micro de l'hôte : hors vitrine depuis l'origine.
-!peripheriques
-# Projets privés (déjà exclus d'office ; écrit ici pour le dire).
-!anniversaire
-!test-video
+# ── Affichées à la demande du propriétaire (2027-01-01) : toutes les apps sont sur la page.
+# anniversaire et test-video sont des projets privés : sans leur ligne, ils n'y seraient pas.
+peripheriques|Périphériques|Caméra, micro et haut-parleur du lab, en direct et en relecture, avec des droits par personne.
+anniversaire|Anniversaire|Invitation à un anniversaire et réponses des invités.
+test-video|Test vidéo|Bac à sable pour les essais vidéo.
 
 # ── Bacs à sable et infra (décommenter pour les afficher publiquement)
 # sso-lab|Keycloak|Console d'administration de l'IdP du lab.|/auth/
