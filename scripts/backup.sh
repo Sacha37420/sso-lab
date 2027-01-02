@@ -150,18 +150,23 @@ bash "$SCRIPT_DIR/complete_404.sh" || true
 # Point unique où brancher le chiffrement (voir l'en-tête) : aujourd'hui, ne fait rien.
 seal() { :; }
 
+# Tables dont seule la structure est sauvegardée : gros volumes que l'app sait recalculer.
+# premiers : table des nombres premiers (jusqu'à 100 millions de lignes), AVEC son avancement et ses
+# recherches — restaurer « N trouvés » à côté d'une table vide fausserait la recherche suivante.
+NO_DATA=(premiers.premiers premiers.etat premiers.recherches premiers.api_tachefond)
+
 pg_backup() {  # <instance> <conteneur> <rôle d'administration>
   local inst="$1" c="$2" admin="$3" db
   if ! docker exec "$c" pg_dumpall -U "$admin" --globals-only 2>/dev/null | gzip > "$RUN/pg-$inst-globals.sql.gz" \
      || [[ ! -s "$RUN/pg-$inst-globals.sql.gz" ]]; then fail "rôles de l'instance $inst"; fi
   while IFS= read -r db; do
     [[ -n "$db" ]] || continue
-    if docker exec "$c" pg_dump -U "$admin" -Fc -d "$db" > "$RUN/pg-$inst-$db.dump" 2>"$RUN/.err" && [[ -s "$RUN/pg-$inst-$db.dump" ]]; then
+    if docker exec "$c" pg_dump -U "$admin" -Fc "${NO_DATA[@]/#/--exclude-table-data=}" -d "$db" > "$RUN/pg-$inst-$db.dump" 2>"$RUN/.err" && [[ -s "$RUN/pg-$inst-$db.dump" ]]; then
       log "  base $inst/$db : $(du -h "$RUN/pg-$inst-$db.dump" | cut -f1)"
     else fail "base $inst/$db ($(head -c 200 "$RUN/.err"))"; fi
   done < <(docker exec "$c" psql -X -U "$admin" -d postgres -Atc "select datname from pg_database where not datistemplate order by 1" 2>/dev/null)
 }
-log "PostgreSQL"
+log "PostgreSQL (structure seule : ${NO_DATA[*]})"
 pg_backup postgres dev-postgres "$(grep -E '^POSTGRES_USER=' "$ROOT/infra/.env" | cut -d= -f2-)"
 pg_backup postgis  dev-postgis  "$(grep -E '^POSTGIS_USER=' "$ROOT/infra/.env" | cut -d= -f2-)"
 
