@@ -799,7 +799,8 @@ fait rien et dit ce qui serait sauvegardé ; `--list` montre les copies ; `--loc
   (`pg_dump -Fc`, restaurable base par base) et leurs rôles ; l'annuaire LDAP (`slapcat`) ; les
   volumes `infra_storage-media`, `sso-lab_caddy-data`, `lab-media_config`, `lab-media_state` ; et tout ce qui n'est dans aucun dépôt (`.env`, registres, `.lab-state/`,
   `init.ldif`, `~/edge-router/`, `chantiers/`). **Pas** les enregistrements de `lab-media`, ni les caches, ni
-  `~/lab-work`.
+  `~/lab-work`. De quatre tables de `premiers`, la structure seule (`NO_DATA` dans `backup.sh`) : elles se recalculent, et
+  se restaurent vides ensemble.
 - **Deux copies** : `~/sauvegardes/lab/` et le NAS (partage et compte dédié dans le `.env`
   racine : `LAB_BACKUP_NAS`, `LAB_BACKUP_NAS_USER` ; dossier `lab/` ; mot de passe dans
   `~/.lab-backup-nas`). Le NAS est joint par `smbclient` dans un
@@ -2023,8 +2024,8 @@ pour le chemin réel, toujours passer par `registry_app_dir`.
 > division d'essai (algorithme voulu par le propriétaire, ne pas le remplacer par un crible). Les blocs sont enregistrés
 > dans l'ordre, avec l'avancement dans la même transaction : jamais de trou, même après une coupure. La recherche
 > prend tous les cœurs libres et s'efface devant toute autre tâche : conteneur `premiers-calcul` en `cpu_shares: 2`, et
-> mesure de la charge des autres (`api/charge.py`), car le noyau ne départage pas un conteneur d'un programme de l'hôte. Table plafonnée (`PREMIERS_TOTAL_MAX`, 10 millions, ≈ 900 Mo) :
-> elle entre dans la sauvegarde nocturne.
+> mesure de la charge des autres (`api/charge.py`), car le noyau ne départage pas un conteneur d'un programme de l'hôte. Table plafonnée à
+> 100 millions (`PREMIERS_TOTAL_MAX` dans son `.env`, ≈ 8,5 Go) et **hors sauvegarde**, avec son avancement (`NO_DATA`).
 
 > `lab-admin` et `lab-mcp` font partie du cadriciel : ils restent à la racine, jamais dans
 > `deploiement/` (`app-relocate.sh` les refuse).
