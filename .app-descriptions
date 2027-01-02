@@ -43,6 +43,7 @@ oauth-hub|OAuth Hub|Comptes externes et clés d'IA de chaque utilisateur, mis à
 # anniversaire et test-video sont des projets privés : sans leur ligne, ils n'y seraient pas.
 peripheriques|Périphériques|Caméra, micro et haut-parleur du lab, en direct et en relecture, avec des droits par personne.
 anniversaire|Anniversaire|Invitation à un anniversaire et réponses des invités.
+premiers|Nombres premiers|Propriétés des nombres premiers, recherche partagée, et algorithmes de chiffrement à essayer.
 test-video|Test vidéo|Bac à sable pour les essais vidéo.
 
 # ── Bacs à sable et infra (décommenter pour les afficher publiquement)
