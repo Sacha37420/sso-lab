@@ -2022,7 +2022,8 @@ pour le chemin réel, toujours passer par `registry_app_dir`.
 > `premiers` (2027-01-02) : nombres premiers, cryptographie (calculée dans le navigateur) et une table commune, remplie par
 > division d'essai (algorithme voulu par le propriétaire, ne pas le remplacer par un crible). Les blocs sont enregistrés
 > dans l'ordre, avec l'avancement dans la même transaction : jamais de trou, même après une coupure. La recherche
-> doit toujours laisser la priorité CPU au reste du lab. Table plafonnée (`PREMIERS_TOTAL_MAX`, 10 millions, ≈ 900 Mo) :
+> prend tous les cœurs libres et s'efface devant toute autre tâche : conteneur `premiers-calcul` en `cpu_shares: 2`, et
+> mesure de la charge des autres (`api/charge.py`), car le noyau ne départage pas un conteneur d'un programme de l'hôte. Table plafonnée (`PREMIERS_TOTAL_MAX`, 10 millions, ≈ 900 Mo) :
 > elle entre dans la sauvegarde nocturne.
 
 > `lab-admin` et `lab-mcp` font partie du cadriciel : ils restent à la racine, jamais dans
