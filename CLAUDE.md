@@ -2010,6 +2010,7 @@ pour le chemin réel, toujours passer par `registry_app_dir`.
 | `storage` | `Sacha37420/storage` | Django + Angular | 8093 / 4211 |
 | `test-video` | `Sacha37420/test-video` | Django + Angular | 8102 / 4217 |
 | `pro-domicile` | `Sacha37420/pro-domicile` | Django + Angular | 8103 / 4218 |
+| `premiers` | `Sacha37420/premiers` | Django + Angular (+ numpy) | 8105 / 4220 |
 | `traitement-de-fichiers-compils` | `Sacha37420/traitement-de-fichiers-compils` | Django + Angular | 8089 / 4207 |
 
 > `anniversaire` (2026-12-19) est une **page publique sans compte** : son frontend n'initialise pas
@@ -2017,6 +2018,12 @@ pour le chemin réel, toujours passer par `registry_app_dir`.
 > fermés dans `api/evenement.py`, champs validés, 120 écritures/min) ; le reste de l'API garde le
 > verrou du gabarit. Exemption du test de cloisonnement déclarée dans sa feuille de route. Dépôt privé :
 > la page porte une adresse et des prénoms.
+
+> `premiers` (2027-01-02) : nombres premiers, cryptographie (calculée dans le navigateur) et une table commune, remplie par
+> division d'essai (algorithme voulu par le propriétaire, ne pas le remplacer par un crible). Les blocs sont enregistrés
+> dans l'ordre, avec l'avancement dans la même transaction : jamais de trou, même après une coupure. La recherche
+> doit toujours laisser la priorité CPU au reste du lab. Table plafonnée (`PREMIERS_TOTAL_MAX`, 10 millions, ≈ 900 Mo) :
+> elle entre dans la sauvegarde nocturne.
 
 > `lab-admin` et `lab-mcp` font partie du cadriciel : ils restent à la racine, jamais dans
 > `deploiement/` (`app-relocate.sh` les refuse).

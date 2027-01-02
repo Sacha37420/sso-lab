@@ -58,3 +58,7 @@
 	path = deploiement/anniversaire
 	url = https://github.com/Sacha37420/anniversaire.git
 	update = none
+[submodule "deploiement/premiers"]
+	path = deploiement/premiers
+	url = https://github.com/Sacha37420/premiers.git
+	update = none
